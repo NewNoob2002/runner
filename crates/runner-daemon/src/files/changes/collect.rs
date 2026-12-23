@@ -57,13 +57,17 @@ fn collect_branch_entries(
     root: &Path,
     base: Option<&str>,
 ) -> Result<(DiffContext, Vec<InternalDiffEntry>)> {
-    let Some(head_sha) = try_run_git(
-        git,
-        &repo.top,
-        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-    )?
-    .map(trimmed_utf8)
-    .filter(|s| !s.is_empty()) else {
+    let (head_res, table_res) = super::super::git::join_git_ops(
+        || {
+            try_run_git(
+                git,
+                &repo.top,
+                &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            )
+        },
+        || fetch_base_ref_table(git, &repo.top, base, true),
+    );
+    let Some(head_sha) = head_res?.map(trimmed_utf8).filter(|s| !s.is_empty()) else {
         return Ok((
             DiffContext::Commit {
                 parent_sha: EMPTY_TREE_SHA.to_owned(),
@@ -72,8 +76,27 @@ fn collect_branch_entries(
             Vec::new(),
         ));
     };
-
-    let Some(merge_base) = resolve_branch_merge_base(git, &repo.top, base)? else {
+    let table = table_res?;
+    let mut remotes_cache = None;
+    let target = match base {
+        Some(requested) => {
+            match select_requested_base(git, &repo.top, requested, &table, &mut remotes_cache)? {
+                Some(resolved) => Some(resolved),
+                None => select_auto_base(git, &repo.top, &table, &mut remotes_cache)?,
+            }
+        }
+        None => select_auto_base(git, &repo.top, &table, &mut remotes_cache)?,
+    };
+    let Some(target) = target else {
+        return Ok((
+            DiffContext::Commit {
+                parent_sha: head_sha.clone(),
+                commit_sha: head_sha,
+            },
+            Vec::new(),
+        ));
+    };
+    let Some(merge_base) = merge_base_with_head(git, &repo.top, &head_sha, &target)? else {
         return Ok((
             DiffContext::Commit {
                 parent_sha: head_sha.clone(),
@@ -102,29 +125,25 @@ fn collect_commit_entries(
     root: &Path,
     commit_input: &str,
 ) -> Result<(DiffContext, Vec<InternalDiffEntry>)> {
-    if commit_input.is_empty() || commit_input.starts_with('-') {
+    if commit_input.is_empty()
+        || commit_input.starts_with('-')
+        || commit_input.starts_with('^')
+        || commit_input.contains("..")
+        || commit_input.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
         return Err(Error::msg(format!("invalid commit id: {commit_input:?}")));
     }
     let query = format!("{commit_input}^{{commit}}");
-    let commit_sha = trimmed_utf8(run_git(
-        git,
-        &repo.top,
-        &["rev-parse", "--verify", "--quiet", &query],
-    )?);
-    if commit_sha.is_empty() {
-        return Err(Error::msg(format!("unknown commit: {commit_input:?}")));
-    }
-
     let parents_line = trimmed_utf8(run_git(
         git,
         &repo.top,
-        &["rev-list", "--parents", "-n", "1", &commit_sha],
+        &["rev-list", "--parents", "-n", "1", &query, "--"],
     )?);
-    let parent_sha = parents_line
-        .split_whitespace()
-        .nth(1)
-        .unwrap_or(EMPTY_TREE_SHA)
-        .to_owned();
+    let mut parts = parents_line.split_whitespace();
+    let Some(commit_sha) = parts.next().map(str::to_owned) else {
+        return Err(Error::msg(format!("unknown commit: {commit_input:?}")));
+    };
+    let parent_sha = parts.next().unwrap_or(EMPTY_TREE_SHA).to_owned();
 
     diff_tree_entries(git, repo, root, parent_sha, commit_sha)
 }
@@ -205,17 +224,47 @@ fn collect_uncommitted_entries(
     root: &Path,
     target_root_rel: Option<&str>,
 ) -> Result<(DiffContext, Vec<InternalDiffEntry>)> {
-    let head_sha = try_run_git(
-        git,
-        &repo.top,
-        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-    )?
-    .map(trimmed_utf8)
-    .filter(|s| !s.is_empty());
-    let unborn = head_sha.is_none();
-    let base_tree = head_sha.unwrap_or_else(|| EMPTY_TREE_SHA.to_owned());
     let pathspec = target_root_rel.unwrap_or(".");
     let target_checkout_rel = target_root_rel.map(|rel| checkout_relative(&repo.prefix, rel));
+    // Run `status --branch` first so `# branch.oid` gives HEAD (or `(initial)` for
+    // unborn repos) without a separate `rev-parse HEAD^{commit}`, and clean or
+    // untracked-only trees skip `git diff` completely (#1631).
+    let status_raw = run_git(
+        git,
+        root,
+        &[
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--branch",
+            "--untracked-files=all",
+            "--ignored=no",
+            "--ignore-submodules=dirty",
+            "--",
+            pathspec,
+        ],
+    )?;
+    let ParsedUncommittedStatus {
+        head: status_head,
+        has_tracked_changes,
+        mut unmerged_paths,
+        mut untracked_paths,
+    } = parse_uncommitted_status(&status_raw, &repo.prefix);
+
+    let head_sha = match status_head {
+        StatusHead::Commit(sha) => Some(sha),
+        StatusHead::Unborn => None,
+        StatusHead::Unknown => try_run_git(
+            git,
+            &repo.top,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        )?
+        .map(trimmed_utf8)
+        .filter(|s| !s.is_empty()),
+    };
+    let unborn = head_sha.is_none();
+    let base_tree = head_sha.unwrap_or_else(|| EMPTY_TREE_SHA.to_owned());
+
     // Single-path queries use `--no-renames` so deleted former children under `pathspec`
     // (e.g. `config/base` when `example` moved to `config`) cannot be falsely paired before
     // the root-scoped rename lookup runs.
@@ -225,44 +274,31 @@ fn collect_uncommitted_entries(
         "-M"
     };
 
-    let diff_raw = run_git(
-        git,
-        root,
-        &[
-            "diff",
-            "--raw",
-            "--numstat",
-            rename_flag,
-            "--no-abbrev",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-relative",
-            "--ignore-submodules=dirty",
-            "-z",
-            &base_tree,
-            "--",
-            pathspec,
-        ],
-    )?;
-
-    let status_raw = run_git(
-        git,
-        root,
-        &[
-            "status",
-            "--porcelain=v2",
-            "-z",
-            "--untracked-files=all",
-            "--ignored=no",
-            "--",
-            pathspec,
-        ],
-    )?;
-    let (mut unmerged_paths, mut untracked_paths) =
-        parse_unmerged_and_untracked(&status_raw, &repo.prefix);
-
-    let mut parsed = parse_raw_and_numstat_z(&diff_raw)?;
+    let mut parsed = if has_tracked_changes {
+        let diff_raw = run_git(
+            git,
+            root,
+            &[
+                "diff",
+                "--raw",
+                "--numstat",
+                rename_flag,
+                "--no-abbrev",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-relative",
+                "--ignore-submodules=dirty",
+                "-z",
+                &base_tree,
+                "--",
+                pathspec,
+            ],
+        )?;
+        parse_raw_and_numstat_z(&diff_raw)?
+    } else {
+        Vec::new()
+    };
     if let Some(target_checkout_rel) = target_checkout_rel.as_deref() {
         unmerged_paths.retain(|path| path == target_checkout_rel);
         untracked_paths.retain(|path| path == target_checkout_rel);
@@ -628,37 +664,71 @@ fn lookup_head_tree_entry(
     Ok(Some((mode.to_owned(), non_zero_oid(oid.to_owned()))))
 }
 
-fn parse_unmerged_and_untracked(bytes: &[u8], prefix: &str) -> (HashSet<String>, Vec<String>) {
+enum StatusHead {
+    Commit(String),
+    Unborn,
+    Unknown,
+}
+
+struct ParsedUncommittedStatus {
+    head: StatusHead,
+    has_tracked_changes: bool,
+    unmerged_paths: HashSet<String>,
+    untracked_paths: Vec<String>,
+}
+
+fn parse_uncommitted_status(bytes: &[u8], prefix: &str) -> ParsedUncommittedStatus {
     let mut fields = bytes.split(|&b| b == 0).filter(|part| !part.is_empty());
-    let mut unmerged = HashSet::new();
-    let mut untracked = Vec::new();
+    let mut head = StatusHead::Unknown;
+    let mut has_tracked_changes = false;
+    let mut unmerged_paths = HashSet::new();
+    let mut untracked_paths = Vec::new();
     while let Some(field) = fields.next() {
         let field = String::from_utf8_lossy(field);
+        if let Some(oid) = field.strip_prefix("# branch.oid ") {
+            let oid = oid.trim();
+            if oid == "(initial)" {
+                head = StatusHead::Unborn;
+            } else if !oid.is_empty() {
+                head = StatusHead::Commit(oid.to_owned());
+            }
+            continue;
+        }
         let Some((kind, rest)) = field.split_once(' ') else {
             continue;
         };
         match kind {
+            "1" => {
+                has_tracked_changes = true;
+            }
             "2" => {
+                has_tracked_changes = true;
                 // Rename/copy entries consume one extra NUL-separated `origPath`.
                 let _ = fields.next();
             }
             "u" => {
+                has_tracked_changes = true;
                 if let [_, _, _, _, _, _, _, _, _, path] =
                     rest.splitn(10, ' ').collect::<Vec<_>>()[..]
                 {
                     if path.starts_with(prefix) && !path.ends_with('/') {
-                        unmerged.insert(path.to_owned());
+                        unmerged_paths.insert(path.to_owned());
                     }
                 }
             }
             // Skip trailing `/` entries (nested git repositories that are not submodules).
             "?" if rest.starts_with(prefix) && !rest.ends_with('/') => {
-                untracked.push(rest.to_owned());
+                untracked_paths.push(rest.to_owned());
             }
             _ => {}
         }
     }
-    (unmerged, untracked)
+    ParsedUncommittedStatus {
+        head,
+        has_tracked_changes,
+        unmerged_paths,
+        untracked_paths,
+    }
 }
 
 fn relativize(prefix: &str, checkout_path: &str) -> Option<String> {

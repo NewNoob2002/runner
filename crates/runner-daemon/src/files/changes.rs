@@ -148,24 +148,73 @@ impl ViewedMarks {
 /// Lists branch state, resolved base, and commits reachable from `HEAD` since base.
 pub fn changes_commits(core: &AppCore, root: &Path, base: Option<&str>) -> Result<ChangesCommits> {
     let (git, repo) = resolve_checkout(core, root)?;
-    let worktrees = git.worktrees(&repo.top).unwrap_or_default();
-    let branch = try_run_git(
-        &git,
-        &repo.top,
-        &["symbolic-ref", "--quiet", "--short", "HEAD"],
-    )?
-    .map(trimmed_utf8)
-    .filter(|s| !s.is_empty());
+    let (worktrees_res, table_res) = super::git::join_git_ops(
+        || git.worktrees_with_full_commits(&repo.top),
+        || fetch_base_ref_table(&git, &repo.top, base, true),
+    );
+    let table = table_res?;
+    let (worktrees, matched_head) = match worktrees_res {
+        Ok(entries) => {
+            let mut matched: Option<(Option<String>, Option<String>, Option<String>)> = None;
+            let mut list = Vec::with_capacity(entries.len());
+            for (entry, full_head) in entries {
+                if matched.is_none()
+                    && runner_core::app_paths::same_normalized_checkout_path(&entry.path, &repo.top)
+                {
+                    matched = Some((entry.branch.clone(), full_head, entry.commit.clone()));
+                }
+                list.push(entry);
+            }
+            (list, matched)
+        }
+        Err(_) => (Vec::new(), None),
+    };
 
-    let Some(head_full) = try_run_git(
-        &git,
-        &repo.top,
-        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-    )?
-    .map(trimmed_utf8)
-    .filter(|s| !s.is_empty()) else {
+    let (branch, head_full, head_short) = match matched_head {
+        Some((wt_branch, Some(full), wt_short)) => {
+            let short = wt_short.unwrap_or_else(|| short_sha(&full));
+            (wt_branch, Some(full), Some(short))
+        }
+        Some((wt_branch, None, _)) => {
+            let branch = match wt_branch {
+                Some(branch) => Some(branch),
+                None => try_run_git(
+                    &git,
+                    &repo.top,
+                    &["symbolic-ref", "--quiet", "--short", "HEAD"],
+                )?
+                .map(trimmed_utf8)
+                .filter(|s| !s.is_empty()),
+            };
+            (branch, None, None)
+        }
+        None => {
+            let branch = try_run_git(
+                &git,
+                &repo.top,
+                &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            )?
+            .map(trimmed_utf8)
+            .filter(|s| !s.is_empty());
+            let head_full = try_run_git(
+                &git,
+                &repo.top,
+                &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            )?
+            .map(trimmed_utf8)
+            .filter(|s| !s.is_empty());
+            let head_short = head_full.as_deref().map(short_sha);
+            (branch, head_full, head_short)
+        }
+    };
+
+    let mut remotes_cache = None;
+    let Some(head_full) = head_full else {
         let base_missing = match base {
-            Some(requested) => verify_branch_ref(&git, &repo.top, requested)?.is_none(),
+            Some(requested) => {
+                select_requested_base(&git, &repo.top, requested, &table, &mut remotes_cache)?
+                    .is_none()
+            }
             None => false,
         };
         return Ok(ChangesCommits {
@@ -180,43 +229,53 @@ pub fn changes_commits(core: &AppCore, root: &Path, base: Option<&str>) -> Resul
             worktrees,
         });
     };
+    let head_short = head_short.unwrap_or_else(|| short_sha(&head_full));
 
-    let head_short = try_run_git(
-        &git,
-        &repo.top,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            "--short",
-            "HEAD^{commit}",
-        ],
-    )?
-    .map(trimmed_utf8)
-    .filter(|s| !s.is_empty())
-    .unwrap_or_else(|| short_sha(&head_full));
+    let auto_ref = select_auto_base(&git, &repo.top, &table, &mut remotes_cache)?;
+    let requested_ref = match base {
+        Some(requested) => {
+            select_requested_base(&git, &repo.top, requested, &table, &mut remotes_cache)?
+        }
+        None => None,
+    };
 
-    let auto = resolve_auto_base(&git, &repo.top)?;
-    let auto_base = auto.as_ref().map(|(name, _)| name.clone());
-    let (used_base, merge_base, base_missing) = match base {
-        None => (
-            auto.as_ref().map(|(name, _)| name.clone()),
-            auto.map(|(_, merge_base)| merge_base),
-            false,
-        ),
-        Some(requested) => match verify_branch_ref(&git, &repo.top, requested)? {
-            Some((short_name, full_ref)) => {
-                let merge_base = try_run_git(&git, &repo.top, &["merge-base", "HEAD", &full_ref])?
-                    .map(trimmed_utf8)
-                    .filter(|s| !s.is_empty());
-                (Some(short_name), merge_base, false)
-            }
-            None => (
-                auto.as_ref().map(|(name, _)| name.clone()),
-                auto.map(|(_, merge_base)| merge_base),
-                true,
-            ),
-        },
+    let (auto_base, used_base, merge_base, base_missing) = match (base, requested_ref, auto_ref) {
+        (None, _, Some(auto)) => {
+            let mb = merge_base_with_head(&git, &repo.top, &head_full, &auto)?;
+            let name = mb.as_ref().map(|_| auto.short_name);
+            (name.clone(), name, mb, false)
+        }
+        (None, _, None) => (None, None, None, false),
+        (Some(_), Some(req), Some(auto)) => {
+            let (req_mb, auto_mb) = if req.commit_sha == auto.commit_sha {
+                let mb = merge_base_with_head(&git, &repo.top, &head_full, &req)?;
+                (mb.clone(), mb)
+            } else if req.commit_sha == head_full {
+                let auto_mb = merge_base_with_head(&git, &repo.top, &head_full, &auto)?;
+                (Some(head_full.clone()), auto_mb)
+            } else if auto.commit_sha == head_full {
+                let req_mb = merge_base_with_head(&git, &repo.top, &head_full, &req)?;
+                (req_mb, Some(head_full.clone()))
+            } else {
+                let (req_res, auto_res) = super::git::join_git_ops(
+                    || merge_base_with_head(&git, &repo.top, &head_full, &req),
+                    || merge_base_with_head(&git, &repo.top, &head_full, &auto),
+                );
+                (req_res?, auto_res?)
+            };
+            let auto_name = auto_mb.map(|_| auto.short_name);
+            (auto_name, Some(req.short_name), req_mb, false)
+        }
+        (Some(_), Some(req), None) => {
+            let req_mb = merge_base_with_head(&git, &repo.top, &head_full, &req)?;
+            (None, Some(req.short_name), req_mb, false)
+        }
+        (Some(_), None, Some(auto)) => {
+            let mb = merge_base_with_head(&git, &repo.top, &head_full, &auto)?;
+            let name = mb.as_ref().map(|_| auto.short_name);
+            (name.clone(), name, mb, true)
+        }
+        (Some(_), None, None) => (None, None, None, true),
     };
 
     let Some(merge_base) = merge_base else {
@@ -233,13 +292,22 @@ pub fn changes_commits(core: &AppCore, root: &Path, base: Option<&str>) -> Resul
         });
     };
 
-    let range = format!("{merge_base}..HEAD");
-    let count_raw = run_git(&git, &repo.top, &["rev-list", "--count", &range])?;
-    let total = trimmed_utf8(count_raw)
-        .parse::<usize>()
-        .map_err(|error| Error::msg(format!("parse commit count: {error}")))?;
+    if merge_base == head_full {
+        return Ok(ChangesCommits {
+            checkout_top: repo.top,
+            branch,
+            head_commit: Some(head_short),
+            base: used_base,
+            auto_base,
+            base_missing,
+            commits: Vec::new(),
+            total: 0,
+            worktrees,
+        });
+    }
 
-    let log_limit = format!("--max-count={MAX_COMMITS}");
+    let range = format!("{merge_base}..{head_full}");
+    let log_limit = format!("--max-count={}", MAX_COMMITS + 1);
     let log_raw = run_git(
         &git,
         &repo.top,
@@ -251,7 +319,16 @@ pub fn changes_commits(core: &AppCore, root: &Path, base: Option<&str>) -> Resul
             &range,
         ],
     )?;
-    let commits = parse_commits_z(&log_raw)?;
+    let mut commits = parse_commits_z(&log_raw)?;
+    let total = if commits.len() > MAX_COMMITS {
+        commits.truncate(MAX_COMMITS);
+        let count_raw = run_git(&git, &repo.top, &["rev-list", "--count", &range])?;
+        trimmed_utf8(count_raw)
+            .parse::<usize>()
+            .map_err(|error| Error::msg(format!("parse commit count: {error}")))?
+    } else {
+        commits.len()
+    };
 
     Ok(ChangesCommits {
         checkout_top: repo.top,

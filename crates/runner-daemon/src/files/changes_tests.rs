@@ -3622,3 +3622,55 @@ fn uncommitted_preview_rename_over_deleted_directory_matches_list_and_hunks() {
         assert_diff_consistent(None, &deleted);
     }
 }
+
+/// #1631: each `git.exe` start costs 50–80 ms on Windows, so opening Changes has a
+/// fixed process budget per request.
+#[test]
+fn changes_requests_stay_within_their_git_process_budget_1631() {
+    let core = test_core();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("a.txt"), "one\n").unwrap();
+    let base = commit_all(root, "base");
+    git(
+        root,
+        &["remote", "add", "origin", "https://example.invalid/r"],
+    );
+    git(root, &["update-ref", "refs/remotes/origin/main", &base]);
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(root.join("a.txt"), "two\n").unwrap();
+    let head = commit_all(root, "edit");
+
+    let count = |label: &str, budget: usize, cmds: Vec<RecordedGitCommand>| {
+        let names: Vec<_> = cmds.iter().filter_map(git_subcommand).collect();
+        assert_eq!(names.len(), budget, "{label}: {names:?}");
+    };
+
+    let (commits, cmds) = record_git_commands(|| changes_commits(&core, root));
+    let commits = commits.unwrap();
+    assert_eq!(commits.base.as_deref(), Some("origin/main"));
+    assert_eq!(commits.branch.as_deref(), Some("feature"));
+    assert_eq!(commits.total, 1);
+    count("commits", 5, cmds);
+
+    let (branch, cmds) = record_git_commands(|| changes_files(&core, root, &ChangesTarget::Branch));
+    assert_eq!(branch.unwrap().files.len(), 1);
+    count("branch", 5, cmds);
+
+    let target = ChangesTarget::Commit(head);
+    let (commit, cmds) = record_git_commands(|| changes_files(&core, root, &target));
+    assert_eq!(commit.unwrap().files.len(), 1);
+    count("commit", 3, cmds);
+
+    let (clean, cmds) =
+        record_git_commands(|| changes_files(&core, root, &ChangesTarget::Uncommitted));
+    assert!(clean.unwrap().files.is_empty());
+    count("clean uncommitted", 2, cmds);
+
+    std::fs::write(root.join("a.txt"), "three\n").unwrap();
+    let (edited, cmds) =
+        record_git_commands(|| changes_files(&core, root, &ChangesTarget::Uncommitted));
+    assert_eq!(edited.unwrap().files.len(), 1);
+    count("edited uncommitted", 5, cmds);
+}

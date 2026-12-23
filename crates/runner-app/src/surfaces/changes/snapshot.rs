@@ -113,34 +113,95 @@ impl ChangesView {
         });
         let client = self.client.clone();
         let generation = self.generation;
+        let executor = cx.background_executor().clone();
         let task = cx.background_spawn(async move {
-            let mut commits = client.changes_commits(&root_path, initial_base.as_deref())?;
-            let wanted_base = settings_snapshot
-                .as_ref()
-                .and_then(|s| s.changes_base(&commits.checkout_top, commits.branch.as_deref()))
-                .map(str::to_owned);
-            if wanted_base != initial_base {
-                commits = client.changes_commits(&root_path, wanted_base.as_deref())?;
-            }
-            let effective_base = (!commits.base_missing)
-                .then_some(wanted_base.as_deref())
-                .flatten();
-            let uncommitted = client.changes_files(
-                &root_path,
-                &runner_core::protocol::changes::ChangesTarget::Uncommitted,
-                None,
-            )?;
-            let branch = if has_all_changes(&commits) {
-                Some(client.changes_files(
-                    &root_path,
-                    &runner_core::protocol::changes::ChangesTarget::Branch,
-                    effective_base,
-                )?)
-            } else {
-                None
+            // Stage 1: fetch `changes_commits` (with any settings-base retry)
+            // and `changes_files(Uncommitted)` concurrently (#1631).
+            let commits_task = {
+                let client = client.clone();
+                let root_path = root_path.clone();
+                executor.spawn(async move {
+                    let mut commits =
+                        client.changes_commits(&root_path, initial_base.as_deref())?;
+                    let wanted_base = settings_snapshot
+                        .as_ref()
+                        .and_then(|s| {
+                            s.changes_base(&commits.checkout_top, commits.branch.as_deref())
+                        })
+                        .map(str::to_owned);
+                    if wanted_base != initial_base {
+                        commits = client.changes_commits(&root_path, wanted_base.as_deref())?;
+                    }
+                    Ok::<_, ClientError>((commits, wanted_base))
+                })
             };
-            let commit_files = if let Some(id) = wanted_commit {
-                if commits.commits.iter().any(|c| c.id == id) {
+            let uncommitted_task = {
+                let client = client.clone();
+                let root_path = root_path.clone();
+                executor.spawn(async move {
+                    client.changes_files(
+                        &root_path,
+                        &runner_core::protocol::changes::ChangesTarget::Uncommitted,
+                        None,
+                    )
+                })
+            };
+            let (commits_res, uncommitted_res) =
+                futures::future::join(commits_task, uncommitted_task).await;
+            let (commits, wanted_base) = commits_res?;
+            let uncommitted = uncommitted_res?;
+
+            let effective_base = (!commits.base_missing)
+                .then_some(wanted_base.clone())
+                .flatten();
+            let need_branch = has_all_changes(&commits);
+            let commit_id = wanted_commit.filter(|id| commits.commits.iter().any(|c| c.id == *id));
+
+            // Stage 2: fetch `changes_files(Branch)` and `changes_files(Commit)`
+            // concurrently when both are needed.
+            let (branch, commit_files) = match (need_branch, commit_id) {
+                (true, Some(id)) => {
+                    let branch_task = {
+                        let client = client.clone();
+                        let root_path = root_path.clone();
+                        executor.spawn(async move {
+                            client.changes_files(
+                                &root_path,
+                                &runner_core::protocol::changes::ChangesTarget::Branch,
+                                effective_base.as_deref(),
+                            )
+                        })
+                    };
+                    let commit_task = {
+                        let client = client.clone();
+                        let root_path = root_path.clone();
+                        executor.spawn(async move {
+                            client
+                                .changes_files(
+                                    &root_path,
+                                    &runner_core::protocol::changes::ChangesTarget::Commit(
+                                        id.clone(),
+                                    ),
+                                    None,
+                                )
+                                .ok()
+                                .map(|files| (id, files))
+                        })
+                    };
+                    let (branch_res, commit_files) =
+                        futures::future::join(branch_task, commit_task).await;
+                    (Some(branch_res?), commit_files)
+                }
+                (true, None) => (
+                    Some(client.changes_files(
+                        &root_path,
+                        &runner_core::protocol::changes::ChangesTarget::Branch,
+                        effective_base.as_deref(),
+                    )?),
+                    None,
+                ),
+                (false, Some(id)) => (
+                    None,
                     client
                         .changes_files(
                             &root_path,
@@ -148,12 +209,9 @@ impl ChangesView {
                             None,
                         )
                         .ok()
-                        .map(|files| (id, files))
-                } else {
-                    None
-                }
-            } else {
-                None
+                        .map(|files| (id, files)),
+                ),
+                (false, None) => (None, None),
             };
             Ok(SnapshotPayload {
                 commits,
