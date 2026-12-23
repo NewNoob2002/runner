@@ -11,21 +11,24 @@
   #error OutputDir is required
 #endif
 #ifndef AppId
-  #define AppId "com.wycstudios.runner"
+  #define AppId "com.newnoob.runner-gt"
 #endif
 #ifndef AppName
-  #define AppName "Runner"
+  #define AppName "Runner GT"
+#endif
+#ifndef SetupName
+  #define SetupName "Runner-Setup"
 #endif
 #ifndef UpdatesUrl
-  #define UpdatesUrl "https://github.com/yicheng47/runner/releases/tag/nightly"
+  #define UpdatesUrl "https://github.com/NewNoob2002/runner/releases/tag/nightly"
 #endif
 
 [Setup]
 AppId={#AppId}
 AppName={#AppName}
 AppVersion={#AppVersion}
-AppPublisher=wyc studios
-AppPublisherURL=https://github.com/yicheng47/runner
+AppPublisher=NewNoob2002
+AppPublisherURL=https://github.com/NewNoob2002/runner
 AppUpdatesURL={#UpdatesUrl}
 DefaultDirName={localappdata}\Programs\{#AppName}
 DisableProgramGroupPage=yes
@@ -34,7 +37,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
 OutputDir={#OutputDir}
-OutputBaseFilename=Runner-Setup-{#AppVersion}-x64
+OutputBaseFilename={#SetupName}-{#AppVersion}-x64
 SetupIconFile=..\..\assets\icon.ico
 UninstallDisplayIcon={app}\Runner.exe
 VersionInfoVersion={#BaseVersion}

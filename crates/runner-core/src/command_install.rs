@@ -49,8 +49,11 @@ impl RunnerCommandStatus {
 pub const fn runner_command_name(debug: bool) -> &'static str {
     if debug {
         "runner-dev"
-    } else {
+    } else if cfg!(windows) {
+        // Windows puts the sidecar's directory on PATH, so the command is its file name.
         "runner"
+    } else {
+        "runner-gt"
     }
 }
 
@@ -104,9 +107,9 @@ pub fn inspect_packaged_unix_command(
         return None;
     }
     for bin in [local_bin, system_bin] {
-        let package = bin.parent()?.join("lib/runner");
+        let package = bin.parent()?.join("lib/runner-gt");
         let source = package.join("runner-agent-cli");
-        let link = bin.join("runner");
+        let link = bin.join(runner_command_name(debug));
         if std::fs::read_to_string(package.join("install-layout-v1"))
             .ok()
             .as_deref()
@@ -130,7 +133,12 @@ pub fn inspect_packaged_unix_command(
         {
             return Some(RunnerCommandStatus {
                 state: RunnerCommandState::Managed,
-                shadowed_by: shadowing_executable(login_path, bin, "runner", PathStyle::Unix),
+                shadowed_by: shadowing_executable(
+                    login_path,
+                    bin,
+                    runner_command_name(debug),
+                    PathStyle::Unix,
+                ),
                 path: Some(link),
             });
         }
@@ -288,7 +296,10 @@ mod tests {
 
     #[test]
     fn command_names_are_build_specific() {
-        assert_eq!(runner_command_name(false), "runner");
+        assert_eq!(
+            runner_command_name(false),
+            if cfg!(windows) { "runner" } else { "runner-gt" }
+        );
         assert_eq!(runner_command_name(true), "runner-dev");
     }
 }

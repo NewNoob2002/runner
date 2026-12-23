@@ -143,10 +143,10 @@ mod tests {
         let outcomes = install(home.path(), &app_data, false).unwrap();
         assert_eq!(outcomes, vec![InstallOutcome::Installed; 4]);
         for relative in runner_core::RUNNER_SKILL_ROOTS {
-            let folder = home.path().join(relative).join("runner");
+            let folder = home.path().join(relative).join(skill_name(false));
             assert!(folder.join(runner_core::RUNNER_SKILL_MARKER).is_file());
             let text = fs::read_to_string(folder.join(SKILL_FILE)).unwrap();
-            assert!(text.contains("name: runner\n"));
+            assert!(text.contains("name: runner-gt\n"));
             assert!(text.contains(&format!("\"{}\"", sidecar_path(&app_data).display())));
         }
     }
@@ -169,9 +169,11 @@ mod tests {
         assert!(debug.contains(
             r#"mission=$(RUNNER_SESSION_CLI= "C:\Runner Dev\bin\runner.exe" mission start"#
         ));
-        assert!(!release.contains("RUNNER_SESSION_CLI"));
-        assert!(release.contains("Use `runner` when it is on PATH"));
-        assert!(release.contains("Run `runner help agents`"));
+        assert!(release.contains("Inside a Runner GT session, use `runner`"));
+        assert!(
+            release.contains(r#"`RUNNER_SESSION_CLI= "C:\Runner\bin\runner.exe"` (or `runner-gt`"#)
+        );
+        assert!(release.contains("Run `help agents` with that command"));
         assert!(debug_description.starts_with(
             "Development build of Runner (the `make run` app, separate data from the installed app)"
         ));
@@ -238,11 +240,11 @@ mod tests {
     fn refresh_updates_marked_folder_and_leaves_foreign_folder_alone() {
         let home = tempfile::tempdir().unwrap();
         let app_data = home.path().join("app");
-        let marked = home.path().join(".claude/skills/runner");
+        let marked = home.path().join(".claude/skills/runner-gt");
         fs::create_dir_all(&marked).unwrap();
         fs::write(marked.join(runner_core::RUNNER_SKILL_MARKER), "managed").unwrap();
         fs::write(marked.join(SKILL_FILE), "stale").unwrap();
-        let foreign = home.path().join(".agents/skills/runner");
+        let foreign = home.path().join(".agents/skills/runner-gt");
         fs::create_dir_all(&foreign).unwrap();
         fs::write(foreign.join(SKILL_FILE), "mine").unwrap();
 
@@ -260,7 +262,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let app_data = home.path().join("app");
         install(home.path(), &app_data, false).unwrap();
-        let foreign = home.path().join(".agents/skills/runner");
+        let foreign = home.path().join(".agents/skills/runner-gt");
         fs::remove_file(foreign.join(runner_core::RUNNER_SKILL_MARKER)).unwrap();
 
         let removed = remove(home.path(), false).unwrap();
@@ -291,7 +293,7 @@ mod tests {
         )
         .unwrap();
         fs::write(user_folder.join(SKILL_FILE), "user content").unwrap();
-        std::os::unix::fs::symlink(&user_folder, root.join("runner")).unwrap();
+        std::os::unix::fs::symlink(&user_folder, root.join(skill_name(false))).unwrap();
         let content = render(false, Path::new("/app/bin/runner"));
         assert_eq!(
             status_root(&root, false, &content).state,
@@ -306,7 +308,7 @@ mod tests {
             fs::read_to_string(user_folder.join(SKILL_FILE)).unwrap(),
             "user content"
         );
-        assert!(root.join("runner").is_symlink());
+        assert!(root.join(skill_name(false)).is_symlink());
 
         let marked = root.join("runner-dev");
         fs::create_dir_all(&marked).unwrap();

@@ -578,7 +578,7 @@ jobs:
       - name: Test Linux installer ownership
         run: python3 script/linux/test-packaging.py
       - name: Check Linux desktop entry
-        run: desktop-file-validate packaging/linux/runner.desktop
+        run: desktop-file-validate packaging/linux/runner-gt.desktop
       - name: Verify lockfile is committed
         run: git diff --exit-code -- Cargo.lock
       - name: Save prebuilt libghostty-vt

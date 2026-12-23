@@ -497,6 +497,8 @@ pub fn wsl_cache_app_dir_name(app_data_dir: &Path) -> &'static str {
         .unwrap_or_default();
     if name.ends_with("-dev") || cfg!(debug_assertions) && name.contains("runner-dev") {
         "runner-dev"
+    } else if name == runner_core::app_paths::app_identifier(false) {
+        "runner-gt"
     } else {
         "runner"
     }

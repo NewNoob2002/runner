@@ -109,7 +109,7 @@ pub(crate) fn refresh_cached_app_icon() {
     });
 }
 
-/// An in-app update of a tarball install replaces `lib/runner/icon.png` behind
+/// An in-app update of a tarball install replaces `lib/runner-gt/icon.png` behind
 /// the desktop icon's symlink, which icon caches do not notice on their own.
 /// Once per update, bumping the theme directory's mtime makes GTK rescan it,
 /// and KDE, whose loader keeps returning cached pixmaps, reloads on its
@@ -132,7 +132,7 @@ pub(crate) fn refresh_cached_app_icon() {
     };
     let theme = prefix.join("share/icons/hicolor");
     let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
-    if fs::symlink_metadata(theme.join("256x256/apps/runner.png"))
+    if fs::symlink_metadata(theme.join("256x256/apps/runner-gt.png"))
         .is_ok_and(|meta| meta.file_type().is_symlink())
         && let (Some(icon), Some(theme_modified)) =
             (modified(&package.join("icon.png")), modified(&theme))
@@ -165,7 +165,7 @@ pub(crate) fn refresh_cached_app_icon() {
 pub(crate) fn install_pre_bootstrap_globals(paths: NativePaths, cx: &mut App) {
     cx.set_app_identity(
         &runner_core::app_paths::app_identifier(cfg!(debug_assertions)),
-        "Runner",
+        runner_core::app_paths::app_display_name(cfg!(debug_assertions)),
     );
     cx.set_global(GlobalNativePaths(paths));
     cx.set_global(WindowLayoutCheckpoint::default());
@@ -771,7 +771,16 @@ pub(crate) fn show_startup_error(message: &str) {
         "startup.failed",
         &[("message", message.to_string())],
     ));
-    unsafe { MessageBoxW(None, &text, &HSTRING::from("Runner"), MB_OK | MB_ICONERROR) };
+    unsafe {
+        MessageBoxW(
+            None,
+            &text,
+            &HSTRING::from(runner_core::app_paths::app_display_name(cfg!(
+                debug_assertions
+            ))),
+            MB_OK | MB_ICONERROR,
+        )
+    };
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -797,7 +806,9 @@ mod tests {
         assert!(bundle_provides_app_icon(
             &app,
             Some(&resources),
-            Some("Runner"),
+            Some(runner_core::app_paths::app_display_name(cfg!(
+                debug_assertions
+            ))),
             None,
         ));
     }
@@ -814,7 +825,9 @@ mod tests {
             &app,
             Some(&resources),
             None,
-            Some("Runner"),
+            Some(runner_core::app_paths::app_display_name(cfg!(
+                debug_assertions
+            ))),
         ));
     }
 
@@ -850,7 +863,9 @@ mod tests {
             &wrapper,
             Some(&resources),
             None,
-            Some("Runner"),
+            Some(runner_core::app_paths::app_display_name(cfg!(
+                debug_assertions
+            ))),
         ));
     }
 }

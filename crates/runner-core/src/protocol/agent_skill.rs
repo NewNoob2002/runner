@@ -44,7 +44,7 @@ pub fn render(debug: bool, sidecar: &Path) -> String {
         )
     } else {
         format!(
-            "Use `runner` when it is on PATH. Otherwise invoke \"{}\".\n\nRun `runner help agents` for the version-matched command guide.",
+            "This is Runner GT, a fork installed beside the official Runner. Inside a Runner GT session, use `runner` as written below: it is the session's own CLI. Outside one, a bare `runner` may be the official app, so replace it with `{session_cli}= \"{}\"` (or `runner-gt` when it is on PATH). Keep `{session_cli}` empty as shown: inside another Runner build's session the inherited value would hand the command to that build. In PowerShell, run `$env:{session_cli} = ''` first and call the path with `&`.\n\nRun `help agents` with that command for the version-matched command guide.",
             sidecar.display()
         )
     };
@@ -82,7 +82,7 @@ fn render_body(debug: bool, invocation: &str, command: &str) -> String {
     let description = if debug {
         "Development build of Runner (the `make run` app, separate data from the installed app): operate its local cockpit for CLI coding agents through the `runner-dev` skill. Use when the user says dev, development build, `make run` or `runner-dev`."
     } else {
-        "Operate Runner, the local cockpit for CLI coding agents, through the `runner` CLI: start, follow and steer missions, list crews and roles, start chats. Use when the user mentions Runner, a mission, a crew or a role, or asks to hand work to another agent such as Codex, Claude Code or pi."
+        "Operate Runner GT, the local cockpit for CLI coding agents, through its CLI: start, follow and steer missions, list crews and roles, start chats. Use when the user mentions Runner GT, a mission, a crew or a role, or asks to hand work to another agent such as Codex, Claude Code or pi."
     };
     format!(
         r#"---

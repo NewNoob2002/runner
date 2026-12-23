@@ -92,11 +92,11 @@ mod tests {
         let release = paths_for_home(Path::new("/Users/tester"), false);
         assert_eq!(
             release.app_data_dir,
-            Path::new("/Users/tester/Library/Application Support/com.wycstudios.runner")
+            Path::new("/Users/tester/Library/Application Support/com.newnoob.runner-gt")
         );
         assert_eq!(
             release.log_dir,
-            Path::new("/Users/tester/Library/Logs/com.wycstudios.runner")
+            Path::new("/Users/tester/Library/Logs/com.newnoob.runner-gt")
         );
 
         let debug = paths_for_home(Path::new("/Users/tester"), true);
@@ -116,7 +116,7 @@ mod tests {
             let segment = if debug {
                 "com.wycstudios.runner-dev"
             } else {
-                "com.wycstudios.runner"
+                "com.newnoob.runner-gt"
             };
             assert_eq!(paths.app_data_dir, base.join(segment));
             assert_eq!(paths.log_dir, paths.app_data_dir.join("logs"));
@@ -135,7 +135,7 @@ mod tests {
             let segment = if debug {
                 "com.wycstudios.runner-dev"
             } else {
-                "com.wycstudios.runner"
+                "com.newnoob.runner-gt"
             };
             assert_eq!(paths.app_data_dir, base.join(segment));
             assert_eq!(paths.log_dir, paths.app_data_dir.join("logs"));

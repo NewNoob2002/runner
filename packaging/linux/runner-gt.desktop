@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=Runner
+Name=Runner GT
 Comment=Coordinate CLI coding agents
-Exec=runner-app
-Icon=runner
+Exec=runner-gt-app
+Icon=runner-gt
 Terminal=false
 Categories=Development;
-StartupWMClass=runner
+StartupWMClass=runner-gt
 X-Runner-Managed=true

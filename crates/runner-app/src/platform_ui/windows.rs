@@ -118,10 +118,11 @@ fn ensure_registry_values(app_id: &str, icon_path: &Path) -> io::Result<()> {
     use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
     let icon_uri = icon_path.as_os_str();
+    let name = runner_core::app_paths::app_display_name(cfg!(debug_assertions));
     let (key, _) =
         RegKey::predef(HKEY_CURRENT_USER).create_subkey(app_user_model_id_key(app_id))?;
-    if key.get_value::<String, _>("DisplayName").ok().as_deref() != Some("Runner") {
-        key.set_value("DisplayName", &"Runner")?;
+    if key.get_value::<String, _>("DisplayName").ok().as_deref() != Some(name) {
+        key.set_value("DisplayName", &name)?;
     }
     if key.get_value::<OsString, _>("IconUri").ok().as_deref() != Some(icon_uri) {
         key.set_value("IconUri", &icon_uri)?;

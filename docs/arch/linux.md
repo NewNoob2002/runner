@@ -59,6 +59,20 @@ python3 script/linux/test-packaging.py --packages target/linux-packages
 
 Outputs are `Runner_<version>_linux-<x64|arm64>.tar.gz` and `.deb`, using the same architecture names as the macOS and Windows downloads; the underscore sorts them after those downloads on a release page. Nightlies substitute `nightly.<sha>.<UTC stamp>` for the version label. Debian metadata keeps the UTC stamp before the commit for upgrade ordering. Debian metadata uses `amd64`/`arm64`; ELF machine validation prevents mislabelling. Both formats share one staging tree and include the app, sidecar, real same-byte `runnerd`, desktop entry, icon and user service. Packaging uses `dpkg-deb`, without nfpm or a runtime download. Local packaging alone does not sign artifacts. Release/nightly builds run `script/linux/sign-updates` and publish a detached `.sig` for each package using the existing updater signing key.
 
+> [!WARNING]
+> The names on this page are the official Runner's. For Runner GT use the names below; with both installed, the official commands stop or remove the official app.
+>
+> ```sh
+> tar -xzf Runner-GT_<version>_linux-<arch>.tar.gz
+> cd Runner-GT_<version>_linux-<arch> && ./install.sh
+> systemctl --user enable --now runnerd-gt    # optional
+> # Remove application files, retaining data:
+> systemctl --user disable --now runnerd-gt
+> ~/.local/lib/runner-gt/install.sh --uninstall
+> ```
+>
+> The Debian package is `runner-gt`, its files are in `/usr/lib/runner-gt`, and data is in `${XDG_DATA_HOME:-~/.local/share}/com.newnoob.runner-gt`.
+
 The tarball installs per user:
 
 ```sh
