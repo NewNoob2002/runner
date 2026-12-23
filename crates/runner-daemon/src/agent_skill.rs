@@ -169,9 +169,10 @@ mod tests {
         assert!(debug.contains(
             r#"mission=$(RUNNER_SESSION_CLI= "C:\Runner Dev\bin\runner.exe" mission start"#
         ));
-        assert!(!release.contains("RUNNER_SESSION_CLI"));
         assert!(release.contains("Inside a Runner GT session, use `runner`"));
-        assert!(release.contains(r#""C:\Runner\bin\runner.exe" (or `runner-gt`"#));
+        assert!(
+            release.contains(r#"`RUNNER_SESSION_CLI= "C:\Runner\bin\runner.exe"` (or `runner-gt`"#)
+        );
         assert!(release.contains("Run `help agents` with that command"));
         assert!(debug_description.starts_with(
             "Development build of Runner (the `make run` app, separate data from the installed app)"

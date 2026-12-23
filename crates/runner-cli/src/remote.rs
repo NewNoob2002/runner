@@ -10,6 +10,9 @@ use runner_core::{
 };
 use std::io::{BufRead, IsTerminal, Write};
 
+/// The command name a person types outside a session, which differs per build.
+const COMMAND: &str = runner_core::command_install::runner_command_name(cfg!(debug_assertions));
+
 #[derive(Subcommand)]
 pub enum RemoteCommand {
     /// List paired and account computers, their pairing status, and routes.
@@ -91,7 +94,7 @@ pub fn run(command: &RemoteCommand, json: bool) -> i32 {
             std::env::var_os("RUNNER_HANDLE").is_some(),
         )
     {
-        eprintln!("`runner remote {}` needs you at an interactive terminal outside an agent session. Use Runner → Settings → Remote access, or run it in your own terminal.", interactive_command(command).unwrap_or_default());
+        eprintln!("`{COMMAND} remote {}` needs you at an interactive terminal outside an agent session. Use Runner → Settings → Remote access, or run it in your own terminal.", interactive_command(command).unwrap_or_default());
         return 1;
     }
     let rt = match tokio::runtime::Builder::new_current_thread()
@@ -255,7 +258,7 @@ async fn execute_connected(
                 return Ok(0);
             }
             let trust = typed(client.clone(), |c| c.remote_reset_identity()).await?;
-            println!("Identity reset. Run `runner remote pair` or `runner remote pin` when you're ready to pair devices.");
+            println!("Identity reset. Run `{COMMAND} remote pair` or `{COMMAND} remote pin` when you're ready to pair devices.");
             if let Some(fingerprint) = trust.fingerprint {
                 println!("Fingerprint  {fingerprint}");
             }
@@ -493,8 +496,7 @@ async fn run_pair(
                     && !trimmed.to_ascii_lowercase().starts_with("runner://pair")
                 {
                     return Err(ClientError::Refused(
-                        "Pairing now uses a one-time runner://pair link. Run `runner remote pair` on the host computer, then run `runner remote pair <link>` here."
-                            .into(),
+                        format!("Pairing now uses a one-time runner://pair link. Run `runner remote pair` on the host computer (`runner-gt remote pair` for Runner GT on Linux), then run `{COMMAND} remote pair <link>` here."),
                     ));
                 }
                 return Err(ClientError::Refused(error.message().into()));
@@ -567,7 +569,7 @@ async fn print_login_pin_hint(client: DaemonClient, output: &mut impl Write) {
     if !trust.pin_set {
         let _ = writeln!(
             output,
-            "Set a PIN so your other computers can pair over Runner relay: runner remote pin"
+            "Set a PIN so your other computers can pair over Runner relay: {COMMAND} remote pin"
         );
     }
 }
@@ -1041,12 +1043,18 @@ mod computer_tests {
         assert!(pair_text.contains(SAMPLE_FP));
         assert!(pair_text.contains("Runner relay"));
 
-        // Non-URI argument fails without calling the daemon and guides to `runner remote pair`.
+        // Non-URI argument fails without calling the daemon and guides to the pair command.
         let mut err_out = Vec::new();
         let err = run_pair(Some("42"), false, client.clone(), &mut err_out)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("runner remote pair"));
+        for text in [
+            "`runner remote pair` on the host",
+            "`runner-gt remote pair` for Runner GT on Linux",
+            &format!("`{COMMAND} remote pair <link>` here"),
+        ] {
+            assert!(err.to_string().contains(text), "{err}");
+        }
 
         // Invalid runner://pair link fails without echoing the secret.
         let bad = "runner://pair?v=1&fp=bad&k=secret-must-not-echo-9999&r=42";
@@ -1372,7 +1380,10 @@ mod computer_tests {
             let mut out = Vec::new();
             print_login_pin_hint(client, &mut out).await;
             let text = String::from_utf8(out).unwrap();
-            assert_eq!(text.contains("runner remote pin"), expects_hint);
+            assert_eq!(
+                text.contains(&format!("{COMMAND} remote pin")),
+                expects_hint
+            );
         }
     }
 }

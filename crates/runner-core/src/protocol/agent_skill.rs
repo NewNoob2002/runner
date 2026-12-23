@@ -44,7 +44,7 @@ pub fn render(debug: bool, sidecar: &Path) -> String {
         )
     } else {
         format!(
-            "This is Runner GT, a fork installed beside the official Runner. Inside a Runner GT session, use `runner` as written below: it is the session's own CLI. Outside one, a bare `runner` may be the official app, so replace it with \"{}\" (or `runner-gt` when it is on PATH).\n\nRun `help agents` with that command for the version-matched command guide.",
+            "This is Runner GT, a fork installed beside the official Runner. Inside a Runner GT session, use `runner` as written below: it is the session's own CLI. Outside one, a bare `runner` may be the official app, so replace it with `{session_cli}= \"{}\"` (or `runner-gt` when it is on PATH). Keep `{session_cli}` empty as shown: inside another Runner build's session the inherited value would hand the command to that build. In PowerShell, run `$env:{session_cli} = ''` first and call the path with `&`.\n\nRun `help agents` with that command for the version-matched command guide.",
             sidecar.display()
         )
     };

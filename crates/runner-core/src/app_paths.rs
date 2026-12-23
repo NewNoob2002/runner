@@ -835,6 +835,30 @@ mod tests {
         {
             assert_eq!(release.to_string(), r"\\.\pipe\com.newnoob.runner-gt");
             assert_eq!(debug.to_string(), r"\\.\pipe\com.wycstudios.runner-dev");
+            let daemon = |debug| daemon_endpoint(&app_data_dir_for_home(home, debug), debug);
+            if std::env::var_os("RUNNER_TEST_DAEMON_ENDPOINT").is_none() {
+                assert_eq!(
+                    daemon(false).to_string(),
+                    r"\\.\pipe\com.newnoob.runnerd-gt"
+                );
+                assert_eq!(
+                    daemon(true).to_string(),
+                    r"\\.\pipe\com.wycstudios.runnerd-dev"
+                );
+            }
+        }
+    }
+
+    /// The installer test overrides these, so only this catches a merge that
+    /// brings back the official identity and installs over the official app.
+    #[test]
+    fn windows_installer_defaults_to_the_gt_identity() {
+        let script = include_str!("../../../script/windows/runner.iss");
+        for line in [
+            r#"#define AppId "com.newnoob.runner-gt""#,
+            r#"#define AppName "Runner GT""#,
+        ] {
+            assert!(script.contains(line), "{line}");
         }
     }
 

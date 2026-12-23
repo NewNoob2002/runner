@@ -43,7 +43,20 @@ pub(super) fn command_install_status(
     debug: bool,
 ) -> Value {
     let process_path = std::env::var("PATH").unwrap_or_default();
-    command_install_status_with_path(home, sidecar, app_data, debug, &process_path)
+    // Where the installer or package manager puts the system-wide command.
+    let system_bin = if cfg!(target_os = "linux") {
+        "/usr/bin"
+    } else {
+        "/usr/local/bin"
+    };
+    command_install_status_with_path(
+        home,
+        sidecar,
+        app_data,
+        debug,
+        &process_path,
+        Path::new(system_bin),
+    )
 }
 
 pub(super) fn command_install_status_with_path(
@@ -52,9 +65,10 @@ pub(super) fn command_install_status_with_path(
     app_data: &Path,
     debug: bool,
     process_path: &str,
+    system_bin: &Path,
 ) -> Value {
     #[cfg(windows)]
-    let _ = home;
+    let _ = (home, system_bin);
     #[cfg(windows)]
     let status = {
         let sidecar_dir = sidecar.parent().unwrap_or(Path::new(""));
@@ -76,17 +90,32 @@ pub(super) fn command_install_status_with_path(
         )
     };
     #[cfg(not(windows))]
-    let status = runner_core::command_install::inspect_unix_command(
-        sidecar,
-        &path_without_runner_entries(
+    let status = {
+        let search_path = path_without_runner_entries(
             process_path,
             app_data,
             runner_core::command_install::PathStyle::Unix,
-        ),
-        &home.join(".local/bin"),
-        Path::new("/usr/local/bin"),
-        debug,
-    );
+        );
+        let local_bin = home.join(".local/bin");
+        #[cfg(target_os = "linux")]
+        let packaged = runner_core::command_install::inspect_packaged_unix_command(
+            &search_path,
+            &local_bin,
+            system_bin,
+            debug,
+        );
+        #[cfg(not(target_os = "linux"))]
+        let packaged = None;
+        packaged.unwrap_or_else(|| {
+            runner_core::command_install::inspect_unix_command(
+                sidecar,
+                &search_path,
+                &local_bin,
+                system_bin,
+                debug,
+            )
+        })
+    };
     serde_json::to_value(status).expect("command status is serializable")
 }
 

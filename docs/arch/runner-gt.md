@@ -20,4 +20,5 @@
 - **Windows 命令仍是 `runner`。** Windows 把 sidecar 目录加入 PATH，命令名就是文件名。两个版本都加入 PATH 时，靠前的生效。
 - **协议不变。** 配对链接 `runner://pair` 和远程协议与上游一致，官方手机端可以继续连接。
 - **更新引擎保留但不启用。** 它读取上游 release 并信任上游公钥。启用前必须先换成自己的发布地址和签名密钥。
+- **上游发布流程不可用。** `release.yml`、`nightly.yml` 仍按官方文件名收集安装包，并需要上游的签名密钥。为减少合并冲突不做修改，请在 Actions 中停用它们。
 - **macOS 未适配。** `script/bundle-mac` 仍使用上游的 bundle ID。

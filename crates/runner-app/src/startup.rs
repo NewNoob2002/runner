@@ -109,7 +109,7 @@ pub(crate) fn refresh_cached_app_icon() {
     });
 }
 
-/// An in-app update of a tarball install replaces `lib/runner/icon.png` behind
+/// An in-app update of a tarball install replaces `lib/runner-gt/icon.png` behind
 /// the desktop icon's symlink, which icon caches do not notice on their own.
 /// Once per update, bumping the theme directory's mtime makes GTK rescan it,
 /// and KDE, whose loader keeps returning cached pixmaps, reloads on its
@@ -132,7 +132,7 @@ pub(crate) fn refresh_cached_app_icon() {
     };
     let theme = prefix.join("share/icons/hicolor");
     let modified = |path: &Path| fs::metadata(path).and_then(|meta| meta.modified()).ok();
-    if fs::symlink_metadata(theme.join("256x256/apps/runner.png"))
+    if fs::symlink_metadata(theme.join("256x256/apps/runner-gt.png"))
         .is_ok_and(|meta| meta.file_type().is_symlink())
         && let (Some(icon), Some(theme_modified)) =
             (modified(&package.join("icon.png")), modified(&theme))

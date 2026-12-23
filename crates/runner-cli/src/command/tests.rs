@@ -2086,6 +2086,7 @@ fn command_status_ignores_runner_sidecar_and_shim_before_the_owned_link() {
     let home = temp.path().join("home");
     let local_bin = home.join(".local/bin");
     let link = local_bin.join(runner_core::command_install::runner_command_name(false));
+    let system_bin = temp.path().join("system/bin");
     for executable in [&sidecar, &shim] {
         std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::write(executable, "runner").unwrap();
@@ -2100,8 +2101,30 @@ fn command_status_ignores_runner_sidecar_and_shim_before_the_owned_link() {
         local_bin.display()
     );
 
-    let installed = command_install_status_with_path(&home, &sidecar, &app_data, false, &path);
+    let installed =
+        command_install_status_with_path(&home, &sidecar, &app_data, false, &path, &system_bin);
     assert_eq!(installed["state"], "installed");
+
+    #[cfg(target_os = "linux")]
+    {
+        let package = home.join(".local/lib/runner-gt");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(
+            package.join("install-layout-v1"),
+            "runner-linux-package-v1\n",
+        )
+        .unwrap();
+        std::fs::copy(&sidecar, package.join("runner-agent-cli")).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        symlink("../lib/runner-gt/runner-agent-cli", &link).unwrap();
+        let packaged =
+            command_install_status_with_path(&home, &sidecar, &app_data, false, &path, &system_bin);
+        assert_eq!(packaged["state"], "managed", "{packaged}");
+        assert_eq!(packaged["path"], link.to_string_lossy().as_ref());
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_dir_all(&package).unwrap();
+        symlink(&sidecar, &link).unwrap();
+    }
 
     let foreign_dir = temp.path().join("foreign-bin");
     let foreign = foreign_dir.join(runner_core::command_install::runner_command_name(false));
@@ -2109,7 +2132,8 @@ fn command_status_ignores_runner_sidecar_and_shim_before_the_owned_link() {
     std::fs::write(&foreign, "foreign").unwrap();
     std::fs::set_permissions(&foreign, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{path}", foreign_dir.display());
-    let shadowed = command_install_status_with_path(&home, &sidecar, &app_data, false, &path);
+    let shadowed =
+        command_install_status_with_path(&home, &sidecar, &app_data, false, &path, &system_bin);
     assert_eq!(shadowed["state"], "shadowed");
     assert_eq!(shadowed["shadowed_by"], foreign.display().to_string());
 }

@@ -255,6 +255,24 @@ class InstallerTests(unittest.TestCase):
     def install(self, *args):
         return subprocess.run(['sh', str(self.tree / 'install.sh'), '--prefix', str(self.prefix), *args], env=self.env, capture_output=True, text=True)
 
+    def test_leaves_an_official_install_alone(self):
+        official = {
+            self.prefix / 'bin/runner': 'OFFICIAL-CLI',
+            self.prefix / 'bin/runnerd': 'OFFICIAL-DAEMON',
+            self.prefix / 'bin/runner-app': 'OFFICIAL-APP',
+            self.prefix / 'lib/runner/runner-agent-cli': 'OFFICIAL-PAYLOAD',
+            self.prefix / 'share/applications/runner.desktop': 'OFFICIAL-ENTRY',
+            self.home / '.config/systemd/user/runnerd.service': 'OFFICIAL-UNIT',
+            self.home / '.local/share/com.wycstudios.runner/runner.db': 'OFFICIAL-DATA',
+        }
+        for path, text in official.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        for args in ((), (), ('--uninstall',)):
+            result = self.install(*args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual({path: path.read_text() for path in official}, official)
+
     def test_install_upgrade_uninstall_retains_user_data_and_foreign_replacements(self):
         self.assertEqual(self.install().returncode, 0)
         command = self.prefix / 'bin/runner-gt'

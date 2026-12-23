@@ -1064,7 +1064,12 @@ impl NativeRoot {
                                             .text_size(theme::text_ui())
                                             .text_color(theme::accent())
                                             .truncate()
-                                            .child("runner remote pair"),
+                                            .child(format!(
+                                                "{} remote pair",
+                                                runner_core::command_install::runner_command_name(
+                                                    cfg!(debug_assertions)
+                                                )
+                                            )),
                                     ),
                             ),
                     )
