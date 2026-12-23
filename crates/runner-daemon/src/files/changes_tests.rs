@@ -3654,6 +3654,9 @@ fn changes_requests_stay_within_their_git_process_budget_1631() {
         assert_eq!(names.len(), budget, "{label}: {names:?}");
     };
 
+    // Git before 2.36 has no `worktree list -z`: the first call finds out and the
+    // service remembers, so count from the second.
+    changes_commits(&core, root).unwrap();
     let (commits, cmds) = record_git_commands(|| changes_commits(&core, root));
     let commits = commits.unwrap();
     assert_eq!(commits.base.as_deref(), Some("origin/main"));

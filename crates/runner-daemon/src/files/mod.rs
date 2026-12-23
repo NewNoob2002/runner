@@ -482,7 +482,7 @@ impl FilesService {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn git_find_scans(&self) -> usize {
         self.git_find_scans.load(Ordering::SeqCst)
     }

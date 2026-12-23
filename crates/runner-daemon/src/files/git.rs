@@ -200,7 +200,7 @@ impl Git {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn host_executable(&self) -> Option<&Path> {
         match &self.backend {
             GitBackend::Host { exe, .. } => Some(exe.as_path()),
