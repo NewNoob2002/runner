@@ -15523,6 +15523,7 @@ fn remote_terminal_wake_coalesces_bursts_and_only_notifies_root_on_label_or_cont
     root_notifies.store(0, Ordering::SeqCst);
     emitted.lock().unwrap().clear();
     transport.set_test_metadata("Updated remote title".into(), None);
+    mirror.refresh_metadata();
     fake.frame_senders.lock().unwrap()[0]
         .send(Ok(TerminalFrame::Output {
             seq: fake.next_seq(),
@@ -15556,6 +15557,7 @@ fn remote_terminal_wake_coalesces_bursts_and_only_notifies_root_on_label_or_cont
     root_notifies.store(0, Ordering::SeqCst);
     emitted.lock().unwrap().clear();
     transport.set_test_metadata("Updated remote title".into(), Some(live_dir.clone()));
+    mirror.refresh_metadata();
     fake.frame_senders.lock().unwrap()[0]
         .send(Ok(TerminalFrame::Output {
             seq: fake.next_seq(),
