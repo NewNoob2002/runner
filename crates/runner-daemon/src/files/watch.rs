@@ -31,7 +31,7 @@ use runner_core::protocol::files::{
 };
 
 use super::git::{Git, RepoPaths};
-use super::{PreparedWatch, StatusRuns, StatusSince, WatchStartGuard};
+use super::{PreparedWatch, StatusRuns, StatusSince};
 use crate::error::{Error, Result};
 use crate::events::EventChannel;
 
@@ -53,11 +53,9 @@ pub struct RootWatch {
 }
 
 impl RootWatch {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn spawn(
         root: PathBuf,
         prepared: PreparedWatch,
-        watch_start: Option<WatchStartGuard>,
         checkout_top: Arc<Mutex<Option<PathBuf>>>,
         events: EventChannel,
         runs: Arc<StatusRuns>,
@@ -78,7 +76,6 @@ impl RootWatch {
             status: GitStatus::default(),
             events,
             runs,
-            watch_start,
             status_runs: status_runs.clone(),
             pending: Pending::default(),
             watching_worktrees: false,
@@ -177,7 +174,6 @@ struct Watch {
     status: GitStatus,
     events: EventChannel,
     runs: Arc<StatusRuns>,
-    watch_start: Option<WatchStartGuard>,
     status_runs: Arc<AtomicUsize>,
     pending: Pending,
     watching_worktrees: bool,
@@ -252,23 +248,15 @@ impl Watch {
         }
         // Every watch is in place before the first status is taken, so a
         // change while it runs arrives as an event and refreshes it. Linux
-        // reads the ignored folders first, to leave them unwatched; reusing
-        // the cached status when warm avoids an extra pre-watch `git status`.
+        // reads the ignored folders first, to leave them unwatched; any status
+        // serves for that, since the one after the watches corrects it.
         #[cfg(target_os = "linux")]
-        if self.repo.is_some() {
-            if let Some(cached) = self.runs.cached(&self.root) {
-                self.status = (*cached).clone();
-            } else if let Some(status) = self.run_status(StatusSince::PreWatch) {
-                self.status = status;
-            }
+        if let Some(status) = self.run_status(StatusSince::Running) {
+            self.status = status;
         }
         self.watch_root(&mut watcher);
         if self.repo.is_some() {
-            if self.refresh_status_inner(&mut watcher, true).is_some() {
-                self.emit_status(true, false);
-            }
-        } else {
-            self.watch_start = None;
+            self.refresh_status(&mut watcher, true, false);
         }
         let mut next_poll = Instant::now() + POLL;
         loop {
@@ -288,18 +276,15 @@ impl Watch {
                 Err(RecvTimeoutError::Timeout) => {}
             }
             if self.pending.due().is_some_and(|due| due <= Instant::now()) {
-                if self.flush(&mut watcher) {
-                    next_poll = Instant::now() + POLL;
-                }
+                self.flush(&mut watcher);
             }
             if self.polling && next_poll <= Instant::now() {
                 next_poll = Instant::now() + POLL;
                 if self.repo.is_some()
                     && !self.root_missing
-                    && self.refresh_status_inner(&mut watcher, false) == Some(true)
+                    && self.refresh_status(&mut watcher, false, true)
                 {
                     self.emit_changed(vec![String::new()], Vec::new(), false);
-                    self.emit_status(false, true);
                 }
             }
         }
@@ -359,24 +344,19 @@ impl Watch {
                 continue;
             }
             self.root_missing = false;
-            let status_changed = self.repo.is_some() && self.refresh_wsl_status_inner(false);
+            let status_changed = self.repo.is_some() && self.refresh_wsl_status(false, true);
             let (changed_folders, changed_paths, git_meta_changed) = self.poll_wsl_stamps();
+            let emitted_changed = !changed_folders.is_empty() || !changed_paths.is_empty();
             if status_changed {
                 // Pass empty `paths` on status changes so `FilesView` rescans
                 // all expanded folders and `UnifiedViewer` reloads open tabs,
-                // matching host polling (`watch.rs`). Emit `files/changed`
-                // before `files/status` with `after_change: true` so
-                // `ChangesView` runs a single refresh.
+                // matching host polling (`watch.rs:288`).
                 self.emit_changed(vec![String::new()], Vec::new(), false);
-                self.emit_status(false, true);
-            } else {
-                let emitted_changed = !changed_folders.is_empty() || !changed_paths.is_empty();
-                if emitted_changed {
-                    self.emit_changed(changed_folders, changed_paths, false);
-                }
-                if git_meta_changed && self.repo.is_some() {
-                    self.emit_status(false, emitted_changed);
-                }
+            } else if emitted_changed {
+                self.emit_changed(changed_folders, changed_paths, false);
+            }
+            if git_meta_changed && !status_changed && self.repo.is_some() {
+                self.emit_status(emitted_changed);
             }
         }
     }
@@ -393,7 +373,6 @@ impl Watch {
 
     fn init_wsl_active(&mut self, emit_first_status: bool) -> bool {
         if !runner_core::app_paths::is_existing_dir(&self.root) {
-            self.watch_start = None;
             return false;
         }
         self.root_missing = false;
@@ -401,34 +380,26 @@ impl Watch {
             .root
             .canonicalize()
             .unwrap_or_else(|_| self.root.clone());
-        if self.repo.is_none() {
-            self.repo = self.git.as_ref().and_then(|git| git.rev_parse(&self.root));
-        }
+        self.repo = self.git.as_ref().and_then(|git| git.rev_parse(&self.root));
         if let Ok(mut top) = self.checkout_top.lock() {
             *top = self.repo.as_ref().map(|repo| repo.top.clone());
         }
         if self.repo.is_some() {
-            let changed = self.refresh_wsl_status_inner(emit_first_status);
-            if emit_first_status || changed {
-                self.emit_status(emit_first_status, false);
-            }
-        } else {
-            self.watch_start = None;
+            self.refresh_wsl_status(emit_first_status, false);
         }
         self.wsl_stamps = self.snapshot_wsl_stamps().0;
         true
     }
 
-    fn refresh_wsl_status_inner(&mut self, first: bool) -> bool {
-        let Some(status) = (if first {
-            self.run_initial_status()
-        } else {
-            self.run_status(StatusSince::Now)
-        }) else {
+    fn refresh_wsl_status(&mut self, first: bool, after_change: bool) -> bool {
+        let Some(status) = self.run_status(StatusSince::Now) else {
             return false;
         };
         let changed = status != self.status;
         self.status = status;
+        if first || changed {
+            self.emit_status(after_change);
+        }
         changed
     }
 
@@ -713,7 +684,6 @@ impl Watch {
             relevant = true;
         }
         if relevant {
-            self.runs.invalidate_watch_initial(&self.root);
             self.pending.touch();
         }
     }
@@ -753,36 +723,14 @@ impl Watch {
         }
     }
 
-    fn flush(&mut self, watcher: &mut RecommendedWatcher) -> bool {
+    fn flush(&mut self, watcher: &mut RecommendedWatcher) {
         let pending = std::mem::take(&mut self.pending);
         let files_changed = pending.rescan || !pending.paths.is_empty();
         if !runner_core::app_paths::is_existing_dir(&self.root) {
             self.mark_root_missing(watcher, files_changed);
-            return false;
+            return;
         }
         self.root_missing = false;
-
-        // Run `git status` before emitting so `files/changed` and `files/status`
-        // reflect the same settled disk state and arrive back-to-back, with
-        // `after_change` telling `ChangesView` that `files/changed` already
-        // covers this flush (#1631).
-        let mut ran_status = false;
-        let mut emit_status = false;
-        if self.repo.is_some() && (files_changed || pending.git) {
-            ran_status = true;
-            match self.refresh_status_inner(watcher, false) {
-                Some(status_changed) => {
-                    emit_status = status_changed
-                        || (pending.git_meta
-                            && runner_core::app_paths::is_existing_dir(&self.root));
-                }
-                None if self.root_missing => {
-                    return true;
-                }
-                None => {}
-            }
-        }
-
         if pending.rescan {
             self.emit_changed(vec![String::new()], Vec::new(), false);
         } else if !pending.paths.is_empty() {
@@ -803,10 +751,15 @@ impl Watch {
                 false,
             );
         }
-        if emit_status {
-            self.emit_status(false, files_changed);
+        if self.repo.is_some() && (files_changed || pending.git) {
+            let status_changed = self.refresh_status(watcher, false, files_changed);
+            if pending.git_meta
+                && !status_changed
+                && runner_core::app_paths::is_existing_dir(&self.root)
+            {
+                self.emit_status(files_changed);
+            }
         }
-        ran_status
     }
 
     fn emit_changed(&self, folders: Vec<String>, paths: Vec<String>, root_missing: bool) {
@@ -821,13 +774,14 @@ impl Watch {
         );
     }
 
-    fn emit_status(&self, initial: bool, after_change: bool) {
+    /// `after_change` says a `files/changed` event for the same change goes out
+    /// too, so a view that reloads on that one need not reload again (#1631).
+    fn emit_status(&self, after_change: bool) {
         self.events.emit(
             FILES_STATUS_EVENT,
             &FilesStatusChanged {
                 root: self.root.clone(),
                 status: self.status.clone(),
-                initial,
                 after_change,
             },
         );
@@ -844,48 +798,34 @@ impl Watch {
             .ok()
     }
 
-    fn run_initial_status(&mut self) -> Option<GitStatus> {
-        let mut guard = self.watch_start.take();
-        let (Some(git), Some(repo)) = (&self.git, &self.repo) else {
-            return None;
-        };
-        self.status_runs.fetch_add(1, Ordering::SeqCst);
-        self.runs
-            .run_watch_initial(&self.root, guard.as_mut(), || {
-                git.status(&self.root, &repo.prefix)
-            })
-            .inspect_err(|error| log::warn!("files status of {}: {error}", self.root.display()))
-            .ok()
-    }
-
-    /// Runs `git status` and updates `self.status` (plus Linux ignored watches),
-    /// returning `Some(changed)` on success or `None` on failure.
-    fn refresh_status_inner(
+    /// Runs `git status` and reports it when it changed, or always on the
+    /// first run. Returns whether it changed.
+    fn refresh_status(
         &mut self,
         watcher: &mut RecommendedWatcher,
         first: bool,
-    ) -> Option<bool> {
+        after_change: bool,
+    ) -> bool {
         // An event brought this here, so a run that began before it won't do.
-        let Some(status) = (if first {
-            self.run_initial_status()
-        } else {
-            self.run_status(StatusSince::Now)
-        }) else {
+        let Some(status) = self.run_status(StatusSince::Now) else {
             if !runner_core::app_paths::is_existing_dir(&self.root) {
                 self.mark_root_missing(watcher, false);
             }
-            return None;
+            return false;
         };
         let changed = status != self.status;
         #[cfg(target_os = "linux")]
         let ignored_changed = (&status.ignored, status.root_ignored)
             != (&self.status.ignored, self.status.root_ignored);
         self.status = status;
+        if first || changed {
+            self.emit_status(after_change);
+        }
         #[cfg(target_os = "linux")]
         if ignored_changed {
             self.watch_root(watcher);
         }
-        Some(changed)
+        changed
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -1012,7 +952,6 @@ mod tests {
             status: GitStatus::default(),
             events: EventChannel::new(),
             runs: Default::default(),
-            watch_start: None,
             status_runs: Default::default(),
             pending: Pending::default(),
             watching_worktrees: false,

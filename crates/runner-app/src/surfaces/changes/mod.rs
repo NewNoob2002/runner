@@ -174,8 +174,6 @@ pub(crate) struct ChangesView {
     held_snapshots: Vec<futures::channel::oneshot::Sender<()>>,
     #[cfg(test)]
     pub(super) snapshot_loads: usize,
-    #[cfg(test)]
-    pub(super) skipped_status_events: usize,
     _hub: Subscription,
     _settings: Subscription,
 }
@@ -269,8 +267,6 @@ impl ChangesView {
             held_snapshots: Vec::new(),
             #[cfg(test)]
             snapshot_loads: 0,
-            #[cfg(test)]
-            skipped_status_events: 0,
             _hub: hub_subscription,
             _settings: settings_subscription,
         };

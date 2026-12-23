@@ -329,13 +329,15 @@ pub(super) fn select_requested_base(
     table: &BaseRefTable,
     remotes_cache: &mut Option<Vec<String>>,
 ) -> Result<Option<ResolvedRef>> {
+    // An alias for another ref (`git symbolic-ref`) is not a branch of its own.
+    let branch = |full_ref: &str| table.get(full_ref).filter(|entry| entry.symref.is_none());
     match requested_spec(requested) {
         RequestedSpec::Invalid => Ok(None),
         RequestedSpec::Fallback => verify_branch_ref(git, top, requested),
         RequestedSpec::Exact {
             short_name,
             full_ref,
-        } => Ok(table.get(&full_ref).map(|entry| ResolvedRef {
+        } => Ok(branch(&full_ref).map(|entry| ResolvedRef {
             short_name,
             commit_sha: entry.commit_sha.clone(),
         })),
@@ -343,7 +345,7 @@ pub(super) fn select_requested_base(
             short_name,
             local_ref,
             remote_ref,
-        } => match (table.get(&local_ref), table.get(&remote_ref)) {
+        } => match (branch(&local_ref), branch(&remote_ref)) {
             (Some(local), None) => Ok(Some(ResolvedRef {
                 short_name,
                 commit_sha: local.commit_sha.clone(),

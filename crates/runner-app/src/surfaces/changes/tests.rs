@@ -4254,47 +4254,23 @@ fn opening_and_single_file_edit_load_snapshot_once_1631() {
         .read_with(&h.visual, |store, _| store.test_core.events.clone());
     let mut sent = events.subscribe();
 
-    // 1. Opening Changes runs exactly one snapshot load even after the watcher's
-    //    startup `FILES_STATUS_EVENT` (`initial: true`) is delivered to ChangesView.
+    // 1. Opening loads once at once, and once more when the watcher's first status
+    //    arrives, which covers edits made before its watches were in place.
     h.show(Some(mission_ctx("on-worktree")));
-    let mut saw_startup_status = false;
-    h.wait(
-        "initial snapshot and startup FILES_STATUS_EVENT delivered",
-        |h| {
-            while let Ok(event) = sent.try_recv() {
-                if event.name == FILES_STATUS_EVENT
-                    && serde_json::from_value::<FilesStatusChanged>(event.payload).is_ok_and(|u| {
-                        u.initial
-                            && runner_core::app_paths::same_checkout_path(&u.root, &worktree_path)
-                    })
-                {
-                    saw_startup_status = true;
-                }
-            }
-            saw_startup_status
-                && h.read(|v| {
-                    v.skipped_status_events >= 1
-                        && match &v.body {
-                            super::Body::Root(s) => {
-                                s.commits.is_some()
-                                    && s.in_flight_snapshot_seq.is_none()
-                                    && s.pending_snapshot.is_none()
-                            }
-                            _ => false,
-                        }
-                })
-        },
-    );
-    h.settle();
-    assert_eq!(
-        h.read(|v| v.snapshot_loads),
-        1,
-        "opening ChangesView must trigger only 1 load_snapshot"
-    );
+    let idle = |body: &super::Body| match body {
+        super::Body::Root(s) => {
+            s.commits.is_some()
+                && s.in_flight_snapshot_seq.is_none()
+                && s.pending_snapshot.is_none()
+        }
+        _ => false,
+    };
+    h.wait("opening load and the load after the watcher starts", |h| {
+        h.read(|v| v.snapshot_loads == 2 && idle(&v.body))
+    });
 
     // 2. Editing a clean tracked file emits both `files/changed` and
     //    `files/status` (`after_change: true`), yet triggers only 1 additional load.
-    let skipped_before_edit = h.read(|v| v.skipped_status_events);
     std::fs::write(
         worktree_path.join("src/sub/util.rs"),
         "pub fn util() -> i32 { 2 }\n",
@@ -4326,28 +4302,25 @@ fn opening_and_single_file_edit_load_snapshot_once_1631() {
             }
             saw_edit_changed
                 && saw_edit_status
-                && h.read(|v| {
-                    v.skipped_status_events > skipped_before_edit
-                        && match &v.body {
-                            super::Body::Root(s) => {
-                                s.uncommitted_count == 1
-                                    && s.in_flight_snapshot_seq.is_none()
-                                    && s.pending_snapshot.is_none()
-                            }
-                            _ => false,
-                        }
+                && h.read(|v| match &v.body {
+                    super::Body::Root(s) => {
+                        s.uncommitted_count == 1
+                            && s.in_flight_snapshot_seq.is_none()
+                            && s.pending_snapshot.is_none()
+                    }
+                    _ => false,
                 })
         },
     );
     h.settle();
     assert_eq!(
         h.read(|v| v.snapshot_loads),
-        2,
+        3,
         "single disk edit emitting Changed + Status must trigger only 1 load_snapshot"
     );
 
     // 3. A standalone git metadata change (empty commit -> `FILES_STATUS_EVENT`
-    //    with `initial: false, after_change: false`) is NOT lost and triggers +1 load.
+    //    with `after_change: false`) is NOT lost and triggers +1 load.
     let before_total = h.read(|v| match &v.body {
         super::Body::Root(s) => s.commits.as_ref().unwrap().total,
         _ => 0,
@@ -4370,7 +4343,7 @@ fn opening_and_single_file_edit_load_snapshot_once_1631() {
     });
     let loads_after_commit = h.read(|v| v.snapshot_loads);
     assert_eq!(
-        loads_after_commit, 3,
+        loads_after_commit, 4,
         "standalone git status event must trigger exactly +1 snapshot refresh"
     );
 
@@ -4414,7 +4387,6 @@ fn opening_and_single_file_edit_load_snapshot_once_1631() {
                         status: crate::surfaces::files::tree::PreparedStatus::new(
                             GitStatus::default(),
                         ),
-                        initial: false,
                         after_change: false,
                     },
                     cx,
@@ -4455,4 +4427,33 @@ fn opening_and_single_file_edit_load_snapshot_once_1631() {
         loads_after_commit + 2,
         "all queued mid-flight triggers must coalesce into exactly 1 follow-up load"
     );
+}
+
+#[test]
+fn resolving_the_same_root_during_a_load_keeps_refreshing_1631() {
+    let mut h = harness(None);
+    h.show(Some(mission_ctx("on-worktree")));
+    h.wait("opened and settled", |h| {
+        h.read(|v| {
+            v.snapshot_loads == 2
+                && matches!(&v.body, super::Body::Root(s) if s.in_flight_snapshot_seq.is_none())
+        })
+    });
+    let view = h.view();
+    view.update(&mut h.visual, |v, cx| {
+        v.set_hold_snapshots(true);
+        v.load_snapshot(cx);
+    });
+    h.wait("load held", |h| h.read(|v| v.held_snapshots_len() == 1));
+    view.update(&mut h.visual, |v, cx| {
+        v.set_hold_snapshots(false);
+        v.resolve(cx);
+        v.release_held_snapshots();
+    });
+    h.wait("the same root loads again", |h| {
+        h.read(|v| {
+            v.snapshot_loads >= 4
+                && matches!(&v.body, super::Body::Root(s) if s.in_flight_snapshot_seq.is_none())
+        })
+    });
 }

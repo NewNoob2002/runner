@@ -2050,6 +2050,10 @@ fn base_resolution_with_chosen_ref_handles_local_remote_upstream_deleted_tag_and
     std::fs::write(root.join("umbrella2.txt"), "u2\n").unwrap();
     let umbrella_sha = commit_all(root, "umbrella 2");
     git(root, &["tag", "v1.0-umbrella"]);
+    git(
+        root,
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/main"],
+    );
     git(root, &["push", "-q", "origin", "feat/umbrella"]);
     git(root, &["push", "-q", "upstream", "feat/umbrella"]);
 
@@ -2092,6 +2096,8 @@ fn base_resolution_with_chosen_ref_handles_local_remote_upstream_deleted_tag_and
     for invalid in [
         "v1.0-umbrella",
         "refs/tags/v1.0-umbrella",
+        "alias",
+        "refs/heads/alias",
         umbrella_sha.as_str(),
         "feat/umbrella~1",
         "origin/HEAD",
@@ -2107,6 +2113,7 @@ fn base_resolution_with_chosen_ref_handles_local_remote_upstream_deleted_tag_and
         assert!(fallback.base_missing, "{invalid}");
         assert_eq!(fallback.total, 5, "{invalid}");
     }
+    git(root, &["symbolic-ref", "--delete", "refs/heads/alias"]);
 
     // `changes_branches` groups local and both remotes without `origin/HEAD` or `upstream/HEAD`,
     // and reports the checked-out branch's full canonical upstream ref.

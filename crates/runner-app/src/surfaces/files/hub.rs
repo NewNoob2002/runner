@@ -34,7 +34,6 @@ pub(crate) fn hub(client: &DaemonClient, cx: &mut App) -> Entity<FilesHub> {
                         |update: FilesStatusChanged| FilesEvent::Status {
                             root: update.root,
                             status: PreparedStatus::new(update.status),
-                            initial: update.initial,
                             after_change: update.after_change,
                         },
                     ),

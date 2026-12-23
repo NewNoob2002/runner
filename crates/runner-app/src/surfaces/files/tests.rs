@@ -1488,7 +1488,6 @@ fn wait_for_startup_watcher(h: &mut Harness, context: PanelContext) {
         &FilesStatusChanged {
             root,
             status: marker.clone(),
-            initial: false,
             after_change: false,
         },
     );
@@ -4746,7 +4745,6 @@ fn receive_status(h: &mut Harness, status: runner_core::protocol::files::GitStat
         let update = FilesEvent::Status {
             root: root.clone(),
             status: PreparedStatus::new(status.clone()),
-            initial: false,
             after_change: false,
         };
         view.update(&mut h.visual, |view, cx| view.receive(update, cx));
@@ -5080,7 +5078,6 @@ fn a_hidden_view_does_no_work_for_its_root_and_catches_up_when_shown() {
             FilesEvent::Status {
                 root: root.clone(),
                 status: PreparedStatus::new(GitStatus::new(Vec::new(), vec!["a.txt".into()])),
-                initial: false,
                 after_change: false,
             },
             cx,
@@ -5119,7 +5116,6 @@ fn a_status_that_arrives_clears_the_error_of_one_that_failed() {
             FilesEvent::Status {
                 root: root.join("src"),
                 status: PreparedStatus::new(GitStatus::default()),
-                initial: false,
                 after_change: false,
             },
             cx,

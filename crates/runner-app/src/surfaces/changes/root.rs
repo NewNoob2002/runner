@@ -23,6 +23,12 @@ impl ChangesView {
 
     pub(super) fn resolve(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
+        // The new generation drops the running load's reply, so nothing else would
+        // clear it, and a root that resolves to the same path keeps this state.
+        if let Body::Root(state) = &mut self.body {
+            state.in_flight_snapshot_seq = None;
+            state.pending_snapshot = None;
+        }
         if self.context.remote {
             self.body = Body::Remote;
             self.sync_watch(cx);
@@ -412,10 +418,7 @@ impl ChangesView {
                 }
             }
             FilesEvent::Status {
-                root,
-                initial,
-                after_change,
-                ..
+                root, after_change, ..
             } => {
                 if self.shown
                     && self
@@ -426,16 +429,12 @@ impl ChangesView {
                         if !*waking {
                             self.resolve(cx);
                         }
-                    } else if !*initial && !*after_change {
-                        // Startup status is already covered by `sync_watch`'s initial
-                        // load, and a flush-paired status is covered by its `Changed`
-                        // event (#1631).
+                    } else if !*after_change {
+                        // A paired `files/changed` already reloads. The watcher's
+                        // first status is not skipped: it covers edits made after
+                        // the opening load read the disk but before the watches
+                        // were in place (#1631).
                         self.load_snapshot(cx);
-                    } else {
-                        #[cfg(test)]
-                        {
-                            self.skipped_status_events += 1;
-                        }
                     }
                 }
             }
