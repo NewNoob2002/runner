@@ -26,6 +26,18 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable workspace version'; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "stamp=$(date -u +%Y%m%d.%H%M)" >> "$GITHUB_OUTPUT"
+      - name: Check that tag and published release do not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.identity.outputs.version }}
+        run: |
+          tag="gt-v$VERSION"
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+          found=$(jq -r --arg ref "refs/tags/$tag" 'if type == "array" then any(.[]; .ref == $ref) else error("expected array") end' <<<"$refs")
+          test "$found" = "false" || { echo "Tag $tag already exists" >&2; exit 1; }
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          found=$(jq -r --arg tag "$tag" 'if type == "array" and all(.[]; type == "array") then any(.[][]; .tag_name == $tag) else error("expected release pages") end' <<<"$releases")
+          test "$found" = "false" || { echo "Release $tag already exists" >&2; exit 1; }
       - run: sudo apt-get update && sudo apt-get install -y minisign
       - name: Check GT signing secrets against the public key
         env:
@@ -106,6 +118,17 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Check that tag, release, and draft do not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="gt-v$VERSION"
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+          found=$(jq -r --arg ref "refs/tags/$tag" 'if type == "array" then any(.[]; .ref == $ref) else error("expected array") end' <<<"$refs")
+          test "$found" = "false" || { echo "Tag $tag already exists" >&2; exit 1; }
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          found=$(jq -r --arg tag "$tag" 'if type == "array" and all(.[]; type == "array") then any(.[][]; .tag_name == $tag) else error("expected release pages") end' <<<"$releases")
+          test "$found" = "false" || { echo "Release or draft $tag already exists" >&2; exit 1; }
       - uses: actions/download-artifact@v4
         with:
           pattern: gt-*

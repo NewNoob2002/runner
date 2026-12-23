@@ -1670,6 +1670,11 @@ impl NativeRoot {
                 .as_ref()
                 .is_some_and(|agents| agents.read(cx).is_composing(cx))
             || self
+                .settings_page
+                .updates
+                .as_ref()
+                .is_some_and(|updates| updates.read(cx).is_composing(cx))
+            || self
                 .remote_client
                 .ui
                 .computer_page
@@ -1815,6 +1820,12 @@ impl NativeRoot {
         if self.settings_escape_blocked(cx) {
             return;
         }
+        if self.settings_page.pane == SettingsPane::Updates && self.cancel_update_mirror_editor(cx)
+        {
+            cx.stop_propagation();
+            self.focus_settings_page(window, cx);
+            return;
+        }
         if self.settings_page.pane == SettingsPane::Remote
             && self.remote_client.ui.computer_page.is_some()
         {
@@ -1852,6 +1863,13 @@ impl NativeRoot {
         }
         cx.stop_propagation();
         self.leave_settings(window, cx);
+    }
+
+    pub(crate) fn cancel_update_mirror_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        self.settings_page
+            .updates
+            .clone()
+            .is_some_and(|updates| updates.update(cx, |pane, cx| pane.cancel_mirror_editor(cx)))
     }
 
     #[cfg(test)]

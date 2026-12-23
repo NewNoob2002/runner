@@ -73,13 +73,8 @@ struct Manifest {
     release: Release,
 }
 
-fn parse_manifest(
-    bytes: &[u8],
-    signature: &str,
-    key: &str,
-    installed: &str,
-) -> Result<Option<Release>> {
-    verify(bytes, "runner-gt.json", signature, key)?;
+// Called only by `parse_manifest` after signature verification, and by unit tests.
+fn parse_manifest_contents(bytes: &[u8], installed: &str) -> Result<Option<Release>> {
     let Manifest { version, release } = serde_json::from_slice(bytes)?;
     let parsed = semver::Version::parse(&version)?;
     ensure!(
@@ -97,6 +92,16 @@ fn parse_manifest(
         );
     }
     Ok((parsed > semver::Version::parse(installed)?).then_some(release))
+}
+
+fn parse_manifest(
+    bytes: &[u8],
+    signature: &str,
+    key: &str,
+    installed: &str,
+) -> Result<Option<Release>> {
+    verify(bytes, "runner-gt.json", signature, key)?;
+    parse_manifest_contents(bytes, installed)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
@@ -231,10 +236,10 @@ impl Transport {
     }
 }
 
-pub(super) fn fetch_release(client: &Transport, url: &str) -> Result<Option<Release>> {
+pub(super) fn fetch_release(client: &Transport, url: &str, key: &str) -> Result<Option<Release>> {
     let bytes = client.metadata(url)?;
     let signature = client.signature(&format!("{url}.sig"))?;
-    parse_manifest(&bytes, &signature, PUBLIC_KEY, env!("CARGO_PKG_VERSION"))
+    parse_manifest(&bytes, &signature, key, env!("CARGO_PKG_VERSION"))
 }
 
 #[cfg(test)]
@@ -243,6 +248,11 @@ mod tests {
     const TEST_KEY: &str = include_str!("../../tests/fixtures/updates/public-key");
     const PACKAGE: &[u8] = include_bytes!("../../tests/fixtures/updates/installer.txt");
     const SIGNATURE: &str = include_str!("../../tests/fixtures/updates/installer.txt.sig");
+    const GT_TEST_KEY: &str = include_str!("../../tests/fixtures/updates/gt-test-public-key");
+    const GT_TEST_MANIFEST: &[u8] =
+        include_bytes!("../../tests/fixtures/updates/gt-test-manifest.json");
+    const GT_TEST_MANIFEST_SIG: &str =
+        include_str!("../../tests/fixtures/updates/gt-test-manifest.json.sig");
 
     #[test]
     fn mirror_prefix_is_an_https_base_without_credentials_or_query() {
@@ -335,6 +345,167 @@ mod tests {
         assert!(verify(PACKAGE, "newer.exe", SIGNATURE, TEST_KEY).is_err());
         assert!(verify(PACKAGE, "installer.txt", "invalid", TEST_KEY).is_err());
         assert!(verify(PACKAGE, "installer.txt", SIGNATURE, UPSTREAM).is_err());
+    }
+
+    #[test]
+    fn valid_gt_key_rejects_a_signature_from_another_key() {
+        assert!(trusted_key(TEST_KEY).is_ok());
+        assert!(trusted_key(GT_TEST_KEY).is_ok());
+        verify(
+            GT_TEST_MANIFEST,
+            "runner-gt.json",
+            GT_TEST_MANIFEST_SIG,
+            GT_TEST_KEY,
+        )
+        .unwrap();
+        assert!(verify(
+            GT_TEST_MANIFEST,
+            "runner-gt.json",
+            GT_TEST_MANIFEST_SIG,
+            TEST_KEY,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn manifest_contents_checks_version_names_and_urls() {
+        let manifest = |version: &str, name: &str, url: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "version": version,
+                "assets": [{
+                    "name": name,
+                    "state": "uploaded",
+                    "browser_download_url": url,
+                    "size": 123,
+                }],
+            }))
+            .unwrap()
+        };
+        let valid_url =
+            "https://github.com/NewNoob2002/runner/releases/download/gt-v99.0.0/Runner-GT_99.0.0_linux-x64.tar.gz";
+        for bad in [
+            manifest(
+                "99.0.0",
+                "Runner-GT_99.0.0_linux-x64.tar.gz",
+                "https://github.com/yicheng47/runner/releases/download/gt-v99.0.0/Runner-GT_99.0.0_linux-x64.tar.gz",
+            ),
+            manifest(
+                "99.0.0",
+                "Runner_99.0.0_linux-x64.tar.gz",
+                "https://github.com/NewNoob2002/runner/releases/download/gt-v99.0.0/Runner_99.0.0_linux-x64.tar.gz",
+            ),
+            manifest(
+                "99.0.0",
+                "Runner-Setup-99.0.0.20261223.0900-x64.exe",
+                "https://github.com/NewNoob2002/runner/releases/download/gt-v99.0.0/Runner-Setup-99.0.0.20261223.0900-x64.exe",
+            ),
+            manifest(
+                "99.0.0-rc.1",
+                "Runner-GT_99.0.0-rc.1_linux-x64.tar.gz",
+                "https://github.com/NewNoob2002/runner/releases/download/gt-v99.0.0-rc.1/Runner-GT_99.0.0-rc.1_linux-x64.tar.gz",
+            ),
+            manifest(
+                "99.0.0+build.1",
+                "Runner-GT_99.0.0+build.1_linux-x64.tar.gz",
+                "https://github.com/NewNoob2002/runner/releases/download/gt-v99.0.0+build.1/Runner-GT_99.0.0+build.1_linux-x64.tar.gz",
+            ),
+        ] {
+            assert!(parse_manifest_contents(&bad, "98.0.0").is_err());
+        }
+        let valid = manifest("99.0.0", "Runner-GT_99.0.0_linux-x64.tar.gz", valid_url);
+        assert!(parse_manifest_contents(&valid, "99.0.0").unwrap().is_none());
+        assert!(parse_manifest_contents(&valid, "100.0.0")
+            .unwrap()
+            .is_none());
+        let release = parse_manifest_contents(&valid, "98.0.0").unwrap().unwrap();
+        assert_eq!(release.assets.len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn fetch_release_retries_once_through_mirror_and_rejects_tampered_manifest_or_signature() {
+        use std::io::Write as _;
+        use std::net::TcpListener;
+
+        fn serve(
+            responses: Vec<(&'static str, Vec<u8>)>,
+        ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let handle = std::thread::spawn(move || {
+                let mut paths = Vec::new();
+                for (status, body) in responses {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 1024];
+                    loop {
+                        let read = stream.read(&mut chunk).unwrap();
+                        if read == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..read]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    let path = req
+                        .lines()
+                        .next()
+                        .and_then(|line| line.split_whitespace().nth(1))
+                        .unwrap_or_default()
+                        .to_owned();
+                    paths.push(path);
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    stream.write_all(header.as_bytes()).unwrap();
+                    stream.write_all(&body).unwrap();
+                    stream.flush().unwrap();
+                }
+                paths
+            });
+            (base, handle)
+        }
+
+        let mut tampered = GT_TEST_MANIFEST.to_vec();
+        tampered.push(b' ');
+        for (manifest_body, sig_body, expect_ok) in [
+            (
+                GT_TEST_MANIFEST.to_vec(),
+                GT_TEST_MANIFEST_SIG.as_bytes().to_vec(),
+                true,
+            ),
+            (tampered, GT_TEST_MANIFEST_SIG.as_bytes().to_vec(), false),
+            (
+                GT_TEST_MANIFEST.to_vec(),
+                SIGNATURE.as_bytes().to_vec(),
+                false,
+            ),
+        ] {
+            let (direct, direct_server) = serve(vec![
+                ("500 Internal Server Error", b"down".to_vec()),
+                ("500 Internal Server Error", b"down".to_vec()),
+            ]);
+            let (mirror, mirror_server) =
+                serve(vec![("200 OK", manifest_body), ("200 OK", sig_body)]);
+            let url = format!("{direct}/runner-gt.json");
+            let client = http_client(Some(UpdateMirror::loopback(&mirror)), None).unwrap();
+            let result = fetch_release(&client, &url, GT_TEST_KEY);
+            let direct_paths = direct_server.join().unwrap();
+            let mirror_paths = mirror_server.join().unwrap();
+            assert_eq!(direct_paths, ["/runner-gt.json", "/runner-gt.json.sig"]);
+            assert_eq!(mirror_paths, [format!("/{url}"), format!("/{url}.sig")]);
+            if expect_ok {
+                assert_eq!(result.unwrap().unwrap().assets.len(), 1);
+            } else {
+                assert!(result.is_err());
+            }
+        }
     }
 
     #[test]

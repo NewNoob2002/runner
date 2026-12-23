@@ -53,6 +53,47 @@ impl UpdatesPane {
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         cx.notify();
     }
+
+    pub(crate) fn is_composing(&self, cx: &gpui::App) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            self.mirror_editor
+                .as_ref()
+                .is_some_and(|(field, _)| field.read(cx).is_composing())
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = cx;
+            false
+        }
+    }
+
+    pub(crate) fn cancel_mirror_editor(&mut self, cx: &mut Context<Self>) -> bool {
+        #[cfg(any(windows, target_os = "linux"))]
+        {
+            if self.mirror_editor.take().is_some() {
+                cx.notify();
+                true
+            } else {
+                false
+            }
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = cx;
+            false
+        }
+    }
+
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    pub(crate) fn is_editing_mirror(&self) -> bool {
+        self.mirror_editor.is_some()
+    }
+
+    #[cfg(all(test, any(windows, target_os = "linux")))]
+    pub(crate) fn mirror_field_for_test(&self) -> Option<Entity<TextField>> {
+        self.mirror_editor.as_ref().map(|(field, _)| field.clone())
+    }
 }
 
 #[derive(Debug, Default)]
@@ -534,6 +575,34 @@ impl UpdatesPane {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum MirrorEditorState {
+    Empty,
+    Invalid,
+    Valid,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn mirror_editor_state(text: &str) -> MirrorEditorState {
+    if text.trim().is_empty() {
+        MirrorEditorState::Empty
+    } else if UpdateMirror::parse(text).is_some() {
+        MirrorEditorState::Valid
+    } else {
+        MirrorEditorState::Invalid
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn mirror_editor_feedback(state: Option<MirrorEditorState>) -> (bool, bool) {
+    match state {
+        Some(MirrorEditorState::Empty) => (true, false),
+        Some(MirrorEditorState::Invalid) => (true, true),
+        Some(MirrorEditorState::Valid) | None => (false, false),
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 impl UpdatesPane {
     fn save_mirror(&mut self, mirror: Option<UpdateMirror>, cx: &mut Context<Self>) {
         self.app_store.update(cx, |store, cx| {
@@ -558,17 +627,19 @@ impl UpdatesPane {
     fn render_mirror(&self, cx: &mut Context<Self>) -> AnyElement {
         let active = self.app_store.read(cx).settings.update_mirror.as_ref();
         let editing = self.mirror_editor.is_some();
-        let invalid = self
+        let editor_state = self
             .mirror_editor
             .as_ref()
-            .is_some_and(|(field, _)| UpdateMirror::parse(field.read(cx).text()).is_none());
+            .map(|(field, _)| mirror_editor_state(field.read(cx).text()));
+        let (save_disabled, show_invalid) = mirror_editor_feedback(editor_state);
         let pane = cx.entity();
         let action = Button::new(
             "update-mirror-edit",
             crate::i18n::text(if editing { "ui.save" } else { "ui.edit" }),
         )
         .size(ButtonSize::Compact)
-        .disabled(invalid)
+        .disabled(save_disabled)
+        .debug_selector("UPDATE_MIRROR_EDIT")
         .on_press(move |window, cx| {
             pane.update(cx, |pane, cx| {
                 if let Some((field, _)) = &pane.mirror_editor {
@@ -605,8 +676,7 @@ impl UpdatesPane {
                         .size(ButtonSize::Compact)
                         .on_press(move |_, cx| {
                             pane.update(cx, |pane, cx| {
-                                pane.mirror_editor = None;
-                                cx.notify();
+                                pane.cancel_mirror_editor(cx);
                             })
                         }),
                 )
@@ -624,12 +694,12 @@ impl UpdatesPane {
                 )
             });
         let row = SettingsRow::new(crate::i18n::text("ui.update_mirror"), buttons)
-            .subtitle(crate::i18n::text(if invalid {
+            .subtitle(crate::i18n::text(if show_invalid {
                 "ui.update_mirror_invalid"
             } else {
                 "ui.update_mirror_hint"
             }))
-            .when(invalid, |row| row.subtitle_color(theme::danger()))
+            .when(show_invalid, |row| row.subtitle_color(theme::danger()))
             .wrap_control();
         let current = active.map_or_else(
             || crate::i18n::text("ui.update_mirror_direct").to_owned(),
@@ -850,5 +920,28 @@ mod tests {
         );
         assert_eq!(content.status, "You skipped Runner 0.19.5.");
         assert_eq!(actions(&content), [UpdateAction::Check]);
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn mirror_editor_state_treats_empty_as_hint_not_error() {
+        assert_eq!(mirror_editor_feedback(None), (false, false));
+        for empty in ["", "   "] {
+            let state = mirror_editor_state(empty);
+            assert_eq!(state, MirrorEditorState::Empty);
+            assert_eq!(mirror_editor_feedback(Some(state)), (true, false));
+        }
+        for invalid in [
+            "http://gh-proxy.org/",
+            "not-a-url",
+            "https://user:pass@example.org/",
+        ] {
+            let state = mirror_editor_state(invalid);
+            assert_eq!(state, MirrorEditorState::Invalid);
+            assert_eq!(mirror_editor_feedback(Some(state)), (true, true));
+        }
+        let valid = mirror_editor_state("https://gh-proxy.org/");
+        assert_eq!(valid, MirrorEditorState::Valid);
+        assert_eq!(mirror_editor_feedback(Some(valid)), (false, false));
     }
 }

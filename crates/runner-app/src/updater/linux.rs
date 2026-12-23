@@ -152,6 +152,7 @@ impl NativeUpdater {
                         let release = fetch_release(
                             &client,
                             release_urls(option_env!("RUNNER_RELEASE_CHANNEL")).0,
+                            PUBLIC_KEY,
                         )?;
                         let candidate = match release {
                             Some(release) => {
