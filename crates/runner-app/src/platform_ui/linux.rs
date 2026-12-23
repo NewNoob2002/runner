@@ -11,6 +11,7 @@ const RESIZE_BORDER: f32 = 6.;
 const CORNER_RADIUS: f32 = 8.;
 const RELEASE_APP_ID: &str = "runner-gt";
 /// `make run` keeps upstream's ID, so its windows are not grouped under the installed app.
+#[cfg(target_os = "linux")]
 pub(crate) const DESKTOP_APP_ID: &str = if cfg!(debug_assertions) {
     "runner"
 } else {
