@@ -8,17 +8,15 @@
 
 ## 下载应用
 
-从 [Runner 下载页](https://runnersh.dev/zh-CN/downloads/)或 [GitHub Releases](https://github.com/yicheng47/runner/releases/latest) 下载最新稳定版。
+从 [Runner GT 的 GitHub Releases](https://github.com/NewNoob2002/runner/releases/latest) 下载最新稳定版。GT 发行包支持 Windows 和 Linux。
 
 | 平台 | 安装包 | 系统要求 |
 | --- | --- | --- |
-| macOS | 已签名并公证的 `…-arm64.dmg`（Apple Silicon）或 `…-x64.dmg`（Intel） | macOS 12 或更高版本 |
-| Windows | 已签名的 `Runner-Setup-…-x64.exe` | Windows 10 1809 或更高版本，x64 |
-| Linux（测试版） | 已签名的 `Runner_…_linux-….deb` 或 `.tar.gz` | glibc 2.35+（Ubuntu 22.04+），内核 5.3+，ARM64 或 x86_64 |
+| Windows | `Runner-GT-Setup-…-x64.exe` | Windows 10 1809 或更高版本，x64 |
+| Linux（测试版） | 已签名的 `Runner-GT_…_linux-….deb` 或 `.tar.gz` | glibc 2.35+（Ubuntu 22.04+），内核 5.3+，ARM64 或 x86_64 |
 
-- **macOS：** 打开磁盘映像，将 Runner 拖入“应用程序”并启动。如果不确定芯片类型，可在 **苹果菜单 → 关于本机** 查看（Intel 构建尚未在 Intel 硬件上实机验证）。
 - **Windows：** 运行安装程序并从开始菜单启动 Runner。暂不支持 Windows ARM64。
-- **Linux（测试版）：** 在 Debian 或 Ubuntu 上运行 `sudo apt install ./Runner_<version>_linux-<arm64|x64>.deb`；在其他发行版上解压 tarball 并运行 `install.sh`。Linux 支持已在 Ubuntu 26.04 ARM64 虚拟机上验证，原生硬件、x86_64 与其他发行版仍处于测试阶段。详情见 `main` 上的 [Linux 构建与安装说明](https://github.com/yicheng47/runner/blob/main/docs/arch/linux.md)。
+- **Linux（测试版）：** 在 Debian 或 Ubuntu 上运行 `sudo apt install ./Runner-GT_<version>_linux-<arm64|x64>.deb`。在其他发行版上解压 tarball 并运行 `install.sh`。
 
 ## 设置智能体
 
@@ -36,21 +34,25 @@
 
 - **macOS：** 若 `~/.local/bin` 或可写的 `/usr/local/bin` 已在登录 `PATH` 中，Runner 会自动安装链接；否则点击 **安装（Install）**。
 - **Windows：** Runner 会将命令目录加入用户 `PATH`；重新打开一个终端即可生效。
-- **Linux：** 安装包会直接提供 `runner`、`runnerd` 与 `runner-app`（tarball 安装使用 `~/.local/bin`，`.deb` 包使用 `/usr/bin`）。
+- **Linux：** 安装包会直接提供 `runner-gt`、`runnerd-gt` 与 `runner-gt-app`（tarball 安装使用 `~/.local/bin`，`.deb` 包使用 `/usr/bin`）。
 
-在新终端中验证命令：
+在新终端中验证命令。Linux 请使用 `runner-gt`，Windows 使用 `runner`。以下为 Linux 示例。
 
 ```sh
-runner --version
-runner help
+runner-gt --version
+runner-gt help
 ```
 
 在同一区域保持开启 **供智能体使用的 Runner 技能（Runner skill for agents）**，检测到的智能体就会自动知道如何阅读 `runner help agents` 并通过 CLI 协作。
 
 ## 更新
 
-打包构建会自动检查更新并原位升级，保留所有设置、聊天和任务。有可用更新时，点击左侧边栏 Runner 名称旁的更新图标（或打开 **设置 → 更新**）。选择 **重启以更新（Restart to update）** 会切换到新版本并自动恢复此前运行中的会话。
+Linux 和 Windows 正式版会在启动时和此后每六小时检查 Runner GT 更新。如果 **设置 → 更新** 提示缺少有效公钥，请手动安装一次带公钥的 GT 正式版。macOS 未启用在线更新。更新可用时，选择 **重启以更新** 即可安装并重新启动。
 
-稳定版、Nightly 与 Preview Nightly 共用同一数据目录，切换通道时设置与历史记录都会保留。如果更新失败，或需要查看 SmartScreen、Linux 与 SSH 相关说明，请参阅[故障排查](../guides/troubleshooting.md)。
+默认直连 GitHub。如需备用下载地址，打开 **设置 → 更新 → 下载镜像**，选择 **编辑**，输入 HTTPS 前缀（例如 `https://gh-proxy.org/`）并 **保存**。地址不能包含账号、密码、查询参数或片段。选择 **不用镜像** 即可恢复直连。
+
+每次获取清单、签名或安装包时，GT 都先直连。传输失败时，GT 将镜像前缀加在完整 GitHub 地址前重试一次。镜像能看到请求的文件地址。所有来源都要通过 GT 签名、版本和防降级检查。验证失败时不会安装。
+
+遇到安装或授权问题时，请参阅[故障排查](../guides/troubleshooting.md)。
 
 接下来：[第一次聊天](first-chat.md)或[第一个任务](first-mission.md)。

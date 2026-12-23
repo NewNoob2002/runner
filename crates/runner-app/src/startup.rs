@@ -196,6 +196,8 @@ pub(crate) fn install_post_store_globals(
         app_store.read(cx).settings.automatically_check_for_updates;
     #[cfg(any(windows, target_os = "linux"))]
     let automatically_download_updates = app_store.read(cx).settings.automatically_download_updates;
+    #[cfg(any(windows, target_os = "linux"))]
+    let update_mirror = app_store.read(cx).settings.update_mirror.clone();
     let skipped_update_version = app_store.read(cx).settings.skipped_update_version.clone();
     keymap::install_bindings(cx, &keymap_overrides, terminal_ctrl_keys, false);
     cx.set_global(GlobalAppStore(app_store));
@@ -214,6 +216,8 @@ pub(crate) fn install_post_store_globals(
     #[cfg(target_os = "macos")]
     let _ = app_data_dir;
     updater.update(cx, |updater, _| {
+        #[cfg(any(windows, target_os = "linux"))]
+        updater.set_update_mirror(update_mirror);
         updater.set_skipped_version(skipped_update_version)
     });
     cx.set_global(GlobalUpdater(updater.clone()));

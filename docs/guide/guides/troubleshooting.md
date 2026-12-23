@@ -12,8 +12,8 @@ If Runner repeatedly drops its local connection to a still-running background se
 
 ## Install or update issues
 
-- **Windows SmartScreen warning:** A newly signed Windows release can trigger a SmartScreen warning; after confirming you downloaded the official installer from `runnersh.dev` or GitHub Releases, choose **More info → Run anyway**.
-- **Switching Mac architectures or release channels:** Each macOS build updates only within its own architecture (Apple Silicon vs. Intel), and Preview Nightly updates only from `preview-nightly`. To switch architectures or leave Preview Nightly for stable/nightly, install the target build by hand (on Linux, APT treats replacing a preview `.deb` with the same version's nightly `.deb` as a downgrade).
+- **Windows SmartScreen** may flag installers without an Authenticode signature. Get the installer from [Runner GT releases](https://github.com/NewNoob2002/runner/releases/latest). Do not run it if you cannot confirm its origin.
+- **Update verification failed** — Choose **Use direct connection** under **Settings → Updates → Download mirror** and check again. If verification still fails, leave the file uninstalled.
 - **Linux update authorization or external upgrade:** Installing a `.deb` update through **Settings → Updates** requires polkit (`pkexec`), and **Settings → About** lists the installer log if authorization is cancelled or fails. If APT or another installer replaced Runner while it was open, restart Runner before checking for updates again.
 
 ## Remote connection times out or refuses to pair

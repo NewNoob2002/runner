@@ -23,6 +23,8 @@ mod sparkle_flow;
 
 #[cfg(any(windows, target_os = "linux"))]
 mod gt;
+#[cfg(any(windows, target_os = "linux"))]
+pub use gt::UpdateMirror;
 
 pub fn updates_enabled() -> bool {
     #[cfg(any(windows, target_os = "linux"))]
@@ -293,6 +295,11 @@ impl Updater {
         if updates_enabled() && self.preview.is_none() {
             self.native.check_for_updates();
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn set_update_mirror(&mut self, mirror: Option<UpdateMirror>) {
+        self.native.mirror = mirror;
     }
 
     pub fn is_preview(&self) -> bool {

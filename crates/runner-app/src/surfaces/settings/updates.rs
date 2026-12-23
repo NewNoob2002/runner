@@ -14,12 +14,16 @@ use runner_app::updater::{updates_enabled, UpdateState, Updater};
 use crate::app_store::AppStore;
 use crate::surfaces::update_ui::{run_update_action, working_note, UpdateAction};
 use crate::{theme, NativeRoot};
+#[cfg(any(windows, target_os = "linux"))]
+use runner_app::{ui::TextField, updater::UpdateMirror};
 
 pub(crate) struct UpdatesPane {
     app_store: Entity<AppStore>,
     updater: Entity<Updater>,
     log_dir: PathBuf,
     root: WeakEntity<NativeRoot>,
+    #[cfg(any(windows, target_os = "linux"))]
+    mirror_editor: Option<(Entity<TextField>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -40,6 +44,8 @@ impl UpdatesPane {
             updater,
             log_dir,
             root,
+            #[cfg(any(windows, target_os = "linux"))]
+            mirror_editor: None,
             _subscriptions: subscriptions,
         }
     }
@@ -441,6 +447,8 @@ impl Render for UpdatesPane {
             .child(hero)
             .child(SettingsCard::new([
                 self.render_automatic_row(checks, available, cx),
+                #[cfg(any(windows, target_os = "linux"))]
+                self.render_mirror(cx),
                 last_checked_row,
             ]))
     }
@@ -522,6 +530,124 @@ impl UpdatesPane {
             "ui.downloads_are_verified_before_runner_offers_to_install_them_turn_off_to_be_notified_only",
         ))
         .into_any_element()
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl UpdatesPane {
+    fn save_mirror(&mut self, mirror: Option<UpdateMirror>, cx: &mut Context<Self>) {
+        self.app_store.update(cx, |store, cx| {
+            store.update_settings(
+                |settings| {
+                    if settings.update_mirror == mirror {
+                        return false;
+                    }
+                    settings.update_mirror = mirror.clone();
+                    true
+                },
+                true,
+                cx,
+            );
+        });
+        self.updater
+            .update(cx, |updater, _| updater.set_update_mirror(mirror));
+        self.mirror_editor = None;
+        cx.notify();
+    }
+
+    fn render_mirror(&self, cx: &mut Context<Self>) -> AnyElement {
+        let active = self.app_store.read(cx).settings.update_mirror.as_ref();
+        let editing = self.mirror_editor.is_some();
+        let invalid = self
+            .mirror_editor
+            .as_ref()
+            .is_some_and(|(field, _)| UpdateMirror::parse(field.read(cx).text()).is_none());
+        let pane = cx.entity();
+        let action = Button::new(
+            "update-mirror-edit",
+            crate::i18n::text(if editing { "ui.save" } else { "ui.edit" }),
+        )
+        .size(ButtonSize::Compact)
+        .disabled(invalid)
+        .on_press(move |window, cx| {
+            pane.update(cx, |pane, cx| {
+                if let Some((field, _)) = &pane.mirror_editor {
+                    if let Some(mirror) = UpdateMirror::parse(field.read(cx).text()) {
+                        pane.save_mirror(Some(mirror), cx);
+                    }
+                } else {
+                    let initial = pane
+                        .app_store
+                        .read(cx)
+                        .settings
+                        .update_mirror
+                        .as_ref()
+                        .map_or("", UpdateMirror::prefix)
+                        .to_owned();
+                    let field = cx.new(|cx| {
+                        TextField::new(cx.focus_handle(), initial, "https://gh-proxy.org/", true)
+                            .text_size(theme::text_ui())
+                    });
+                    field.read(cx).focus_handle().focus(window, cx);
+                    let subscription = cx.observe(&field, |_, _, cx| cx.notify());
+                    pane.mirror_editor = Some((field, subscription));
+                    cx.notify();
+                }
+            })
+        });
+        let buttons = div()
+            .flex()
+            .gap_2()
+            .when(editing, |buttons| {
+                let pane = cx.entity();
+                buttons.child(
+                    Button::new("update-mirror-cancel", crate::i18n::text("ui.cancel"))
+                        .size(ButtonSize::Compact)
+                        .on_press(move |_, cx| {
+                            pane.update(cx, |pane, cx| {
+                                pane.mirror_editor = None;
+                                cx.notify();
+                            })
+                        }),
+                )
+            })
+            .child(action)
+            .when(active.is_some(), |buttons| {
+                let pane = cx.entity();
+                buttons.child(
+                    Button::new(
+                        "update-mirror-clear",
+                        crate::i18n::text("ui.update_mirror_clear"),
+                    )
+                    .size(ButtonSize::Compact)
+                    .on_press(move |_, cx| pane.update(cx, |pane, cx| pane.save_mirror(None, cx))),
+                )
+            });
+        let row = SettingsRow::new(crate::i18n::text("ui.update_mirror"), buttons)
+            .subtitle(crate::i18n::text(if invalid {
+                "ui.update_mirror_invalid"
+            } else {
+                "ui.update_mirror_hint"
+            }))
+            .when(invalid, |row| row.subtitle_color(theme::danger()))
+            .wrap_control();
+        let current = active.map_or_else(
+            || crate::i18n::text("ui.update_mirror_direct").to_owned(),
+            |mirror| mirror.prefix().to_owned(),
+        );
+        let control = match &self.mirror_editor {
+            Some((field, _)) => field.clone().into_any_element(),
+            None => div()
+                .truncate()
+                .text_size(theme::text_ui())
+                .text_color(theme::muted())
+                .child(current)
+                .into_any_element(),
+        };
+        div()
+            .child(row)
+            .child(div().px_4().pb_3().child(control))
+            .into_any_element()
     }
 }
 

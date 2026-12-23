@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use super::gt::{fetch_release, http_client, verify_file, Release, PUBLIC_KEY};
+use super::gt::{
+    fetch_release, http_client, verify_file, Release, ResponseRead, Transport, UpdateMirror,
+    PUBLIC_KEY,
+};
 use anyhow::{bail, Context as _, Result};
 use gpui::{AsyncApp, Context, Task, WeakEntity};
 
@@ -41,6 +44,7 @@ impl Candidate {
 
 #[derive(Clone, Default)]
 struct Transfer {
+    mirror: Option<UpdateMirror>,
     received: Arc<AtomicU64>,
     total: Arc<AtomicU64>,
     verifying: Arc<AtomicBool>,
@@ -63,6 +67,7 @@ impl Failure {
 }
 
 pub(super) struct NativeUpdater {
+    pub(super) mirror: Option<UpdateMirror>,
     automatically_downloads: Cell<bool>,
     checking: Cell<bool>,
     last_check_at: Cell<Option<SystemTime>>,
@@ -118,6 +123,7 @@ impl NativeUpdater {
         }
         let updater = self.updater.clone();
         let updates_dir = self.updates_dir.clone();
+        let mirror = self.mirror.clone();
         self.cx
             .spawn(async move |cx| {
                 let proceed = updater
@@ -142,7 +148,7 @@ impl NativeUpdater {
                     .background_executor()
                     .spawn(async move {
                         sweep(&updates_dir, option_env!("RUNNER_BUILD_STAMP"), None, false)?;
-                        let client = http_client()?;
+                        let client = http_client(mirror, None)?;
                         let release = fetch_release(
                             &client,
                             release_urls(option_env!("RUNNER_RELEASE_CHANNEL")).0,
@@ -196,6 +202,7 @@ impl Updater {
         let (state, preview) = Self::initial_state();
         Self {
             native: NativeUpdater {
+                mirror: None,
                 automatically_downloads: Cell::new(automatically_downloads),
                 checking: Cell::new(false),
                 last_check_at: Cell::new(None),
@@ -308,7 +315,10 @@ impl Updater {
             cx.notify();
             return;
         }
-        let transfer = Transfer::default();
+        let transfer = Transfer {
+            mirror: self.native.mirror.clone(),
+            ..Transfer::default()
+        };
         self.native.transfer = Some(transfer.clone());
         self.state = UpdateState::Downloading {
             info: candidate.info.clone(),
@@ -440,27 +450,24 @@ impl Updater {
 }
 
 fn verify_staged(
-    client: &reqwest::blocking::Client,
+    client: &Transport,
     path: &Path,
     candidate: &Candidate,
     public_key: &str,
 ) -> Result<(), Failure> {
-    let signature = (|| -> Result<String> {
-        client
-            .get(
-                candidate
-                    .sig_url
-                    .as_ref()
-                    .context("missing installer signature")?,
-            )
-            .timeout(Duration::from_secs(20))
-            .send()?
-            .error_for_status()?
-            .text()
-            .context("fetch update signature")
-    })()
-    .map_err(|error| Failure::new(UpdateStep::Verify, error))?;
-    let result = verify_file(path, &candidate.name, &signature, public_key);
+    let signature = candidate
+        .sig_url
+        .as_deref()
+        .context("missing installer signature")
+        .and_then(|url| client.signature(url))
+        .map_err(|error| Failure::new(UpdateStep::Verify, error))?;
+    let result = (|| -> Result<()> {
+        anyhow::ensure!(
+            fs::metadata(path)?.len() == candidate.size,
+            "Update size differs from signed manifest"
+        );
+        verify_file(path, &candidate.name, &signature, public_key)
+    })();
     if result.is_err() {
         let _ = fs::remove_file(path);
     }
@@ -483,7 +490,7 @@ fn stream_installer(reader: &mut impl Read, path: &Path, transfer: &Transfer) ->
         if transfer.cancelled.load(Ordering::Relaxed) {
             return Ok(false);
         }
-        let read = reader.read(&mut buffer)?;
+        let read = reader.read(&mut buffer).context(ResponseRead)?;
         if transfer.cancelled.load(Ordering::Relaxed) {
             return Ok(false);
         }
@@ -505,7 +512,8 @@ fn download(
 ) -> Result<Option<PathBuf>, Failure> {
     let partial = dir.join(format!("{}.partial", candidate.name));
     let result = (|| {
-        let client = http_client().map_err(|error| Failure::new(UpdateStep::Download, error))?;
+        let client = http_client(transfer.mirror.clone(), Some(transfer.cancelled.clone()))
+            .map_err(|error| Failure::new(UpdateStep::Download, error))?;
         let final_path = dir.join(&candidate.name);
         if final_path.is_file() {
             transfer.verifying.store(true, Ordering::Relaxed);
@@ -514,14 +522,17 @@ fn download(
         }
         let streamed = (|| -> Result<bool> {
             fs::create_dir_all(dir)?;
-            let mut response = client
-                .get(&candidate.installer_url)
-                .send()?
-                .error_for_status()?;
-            transfer
-                .total
-                .store(response.content_length().unwrap_or(0), Ordering::Relaxed);
-            stream_installer(&mut response, &partial, transfer)
+            client.get(
+                &candidate.installer_url,
+                Duration::from_secs(600),
+                |response| {
+                    transfer.received.store(0, Ordering::Relaxed);
+                    transfer.total.store(candidate.size, Ordering::Relaxed);
+                    // Read one extra byte so an oversized response fails verification.
+                    let mut bounded = response.take(candidate.size.saturating_add(1));
+                    stream_installer(&mut bounded, &partial, transfer)
+                },
+            )
         })()
         .map_err(|error| Failure::new(UpdateStep::Download, error))?;
         if !streamed || transfer.cancelled.load(Ordering::Relaxed) {

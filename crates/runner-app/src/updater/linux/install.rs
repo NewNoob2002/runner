@@ -1228,6 +1228,43 @@ mod tests {
     }
 
     #[test]
+    fn mirror_retries_package_and_signature_but_cannot_supply_tampered_bytes() {
+        let fixture = include_bytes!("../../../tests/fixtures/updates/installer.txt");
+        let signature = include_bytes!("../../../tests/fixtures/updates/installer.txt.sig");
+        let key = include_str!("../../../tests/fixtures/updates/public-key");
+        let mut tampered = fixture.to_vec();
+        tampered[0] ^= 1;
+        for (package, signature, valid) in [
+            (&fixture[..], &signature[..], true),
+            (&tampered[..], &signature[..], false),
+            (&[0; 128][..], &signature[..], false),
+            (&fixture[..], &b"bad signature"[..], false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (url, server) = http_fixture(vec![package.to_vec(), signature.to_vec()]);
+            let transfer = Transfer {
+                mirror: Some(UpdateMirror::loopback(&url)),
+                ..Transfer::default()
+            };
+            let candidate = Candidate {
+                info: UpdateInfo::new("99.0.0"),
+                name: "installer.txt".into(),
+                installer_url: "http://127.0.0.1:0/installer.txt".into(),
+                sig_url: Some("http://127.0.0.1:0/installer.txt.sig".into()),
+                size: fixture.len() as u64,
+            };
+            let result = download(&candidate, dir.path(), &transfer, key);
+            if valid {
+                assert_eq!(fs::read(result.unwrap().unwrap()).unwrap(), fixture);
+            } else {
+                assert_eq!(result.unwrap_err().step, UpdateStep::Verify);
+                assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+            }
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
     fn cancellation_removes_partial_and_signature_tampering_is_rejected() {
         let root = tempfile::tempdir().unwrap();
         let fixture = include_bytes!("../../../tests/fixtures/updates/installer.txt");

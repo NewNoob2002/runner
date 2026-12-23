@@ -12,8 +12,8 @@ Runner 在显示窗口前会先启动后台服务（`runnerd`）。若启动失�
 
 ## 安装或更新问题
 
-- **Windows SmartScreen 警告：** 新发布的已签名 Windows 安装包可能触发 SmartScreen 提示；确认下载自 `runnersh.dev` 或 GitHub Releases 官方页面后，选择 **更多信息 → 仍要运行（More info → Run anyway）**。
-- **切换 Mac 架构或发布通道：** 每个 macOS 构建只更新到相同架构（Apple Silicon 或 Intel），Preview Nightly 也仅从 `preview-nightly` 更新。要切换架构或离开 Preview Nightly 回到稳定版/nightly，请手动安装目标版本（在 Linux 上，用同版本 nightly `.deb` 覆盖 preview `.deb` 会被 APT 视为降级）。
+- **Windows SmartScreen 警告** 可能出现在没有 Authenticode 签名的安装包上。请从 [Runner GT 发布页](https://github.com/NewNoob2002/runner/releases/latest) 获取安装包，无法确认来源时请勿运行。
+- **更新验证失败** 时，在 **设置 → 更新 → 下载镜像** 选择 **不用镜像** 并重新检查。如果仍失败，请勿安装该文件。
 - **Linux 更新授权或外部升级：** 通过 **设置 → 更新** 安装 `.deb` 需要 polkit（`pkexec`），取消授权或安装失败时可在 **设置 → 关于** 查看安装日志。若 Runner 运行期间 APT 或其他安装程序替换了可执行文件，请先重启 Runner 再检查更新。
 
 ## 远程连接超时或无法配对

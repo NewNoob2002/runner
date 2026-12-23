@@ -1,6 +1,10 @@
 //! Shared trust boundary for the Linux and Windows GT packages.
 use std::io::Read;
 use std::path::Path;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 use anyhow::{ensure, Context as _, Result};
@@ -95,36 +99,142 @@ fn parse_manifest(
     Ok((parsed > semver::Version::parse(installed)?).then_some(release))
 }
 
-pub(super) fn http_client() -> Result<Client> {
-    Client::builder()
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct UpdateMirror(String);
+
+impl UpdateMirror {
+    pub fn parse(input: &str) -> Option<Self> {
+        let input = input.trim();
+        let rest = input.strip_prefix("https://")?;
+        if input.len() > 2048
+            || rest.starts_with('/')
+            || rest.contains(['@', '\\', '#', '?'])
+            || rest.chars().any(|c| c.is_whitespace() || c.is_control())
+            || rest.split('/').any(|part| matches!(part, "." | ".."))
+        {
+            return None;
+        }
+        let url = url::Url::parse(input).ok()?;
+        if !url.has_host()
+            || url.port() == Some(0)
+            || !url
+                .path()
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~'))
+        {
+            return None;
+        }
+        Some(Self(format!("{}/", url.as_str().trim_end_matches('/'))))
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn loopback(url: &str) -> Self {
+        assert!(url.starts_with("http://127.0.0.1:"));
+        Self(format!("{url}/"))
+    }
+
+    pub fn prefix(&self) -> &str {
+        &self.0
+    }
+}
+
+pub(super) struct Transport {
+    client: Client,
+    mirror: Option<UpdateMirror>,
+    cancelled: Option<Arc<AtomicBool>>,
+}
+
+pub(super) fn http_client(
+    mirror: Option<UpdateMirror>,
+    cancelled: Option<Arc<AtomicBool>>,
+) -> Result<Transport> {
+    let client = Client::builder()
         .user_agent(concat!("Runner-GT/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(10 * 60))
+        // Only the local test servers use plain HTTP.
+        .https_only(!cfg!(test))
         .build()
-        .context("create update client")
+        .context("create update client")?;
+    Ok(Transport {
+        client,
+        mirror,
+        cancelled,
+    })
 }
 
-pub(super) fn fetch_release(client: &Client, url: &str) -> Result<Option<Release>> {
-    let get = |url: &str| -> Result<Vec<u8>> {
-        let mut bytes = Vec::new();
-        client
-            .get(url)
-            .timeout(Duration::from_secs(20))
-            .send()?
-            .error_for_status()?
-            .take(65537)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 65536, "GT update metadata too large");
-        Ok(bytes)
-    };
-    let bytes = get(url)?;
-    let signature = get(&format!("{url}.sig"))?;
-    parse_manifest(
-        &bytes,
-        std::str::from_utf8(&signature)?,
-        PUBLIC_KEY,
-        env!("CARGO_PKG_VERSION"),
-    )
+#[derive(Debug)]
+pub(super) struct ResponseRead;
+
+impl std::fmt::Display for ResponseRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("read update response")
+    }
+}
+
+fn direct_then_mirror<T>(
+    url: &str,
+    mirror: Option<&UpdateMirror>,
+    mut request: impl FnMut(&str) -> Result<T>,
+) -> Result<T> {
+    match (request(url), mirror) {
+        (Err(error), Some(mirror))
+            if error.is::<reqwest::Error>() || error.is::<ResponseRead>() =>
+        {
+            request(&format!("{}{url}", mirror.prefix()))
+        }
+        (result, _) => result,
+    }
+}
+
+impl Transport {
+    pub(super) fn get<T>(
+        &self,
+        url: &str,
+        timeout: Duration,
+        mut read: impl FnMut(reqwest::blocking::Response) -> Result<T>,
+    ) -> Result<T> {
+        direct_then_mirror(url, self.mirror.as_ref(), |target| {
+            if target != url {
+                ensure!(
+                    !self
+                        .cancelled
+                        .as_ref()
+                        .is_some_and(|cancelled| cancelled.load(Ordering::Relaxed)),
+                    "Download cancelled"
+                );
+            }
+            let response = self
+                .client
+                .get(target)
+                .timeout(timeout)
+                .send()?
+                .error_for_status()?;
+            read(response)
+        })
+    }
+
+    fn metadata(&self, url: &str) -> Result<Vec<u8>> {
+        self.get(url, Duration::from_secs(20), |response| {
+            let mut bytes = Vec::new();
+            response
+                .take(65537)
+                .read_to_end(&mut bytes)
+                .context(ResponseRead)?;
+            ensure!(bytes.len() <= 65536, "GT update metadata too large");
+            Ok(bytes)
+        })
+    }
+
+    pub(super) fn signature(&self, url: &str) -> Result<String> {
+        Ok(String::from_utf8(self.metadata(url)?)?)
+    }
+}
+
+pub(super) fn fetch_release(client: &Transport, url: &str) -> Result<Option<Release>> {
+    let bytes = client.metadata(url)?;
+    let signature = client.signature(&format!("{url}.sig"))?;
+    parse_manifest(&bytes, &signature, PUBLIC_KEY, env!("CARGO_PKG_VERSION"))
 }
 
 #[cfg(test)]
@@ -133,6 +243,78 @@ mod tests {
     const TEST_KEY: &str = include_str!("../../tests/fixtures/updates/public-key");
     const PACKAGE: &[u8] = include_bytes!("../../tests/fixtures/updates/installer.txt");
     const SIGNATURE: &str = include_str!("../../tests/fixtures/updates/installer.txt.sig");
+
+    #[test]
+    fn mirror_prefix_is_an_https_base_without_credentials_or_query() {
+        for input in [
+            "",
+            "gh-proxy.org",
+            "http://gh-proxy.org",
+            "ftp://example.org",
+            "https://",
+            "https:///example.org",
+            "https://user:password@example.org",
+            "https://@example.org",
+            "https://example.org?q=",
+            "https://example.org/#x",
+            "https://example.org/a b",
+            "https://ex\nample.org",
+            "https://example.org:0",
+            "https://example.org/a/../b",
+            "https://example.org/\\other",
+            "https://example.org/%0d%0a",
+        ] {
+            assert!(UpdateMirror::parse(input).is_none(), "{input:?}");
+        }
+        for (input, expected) in [
+            (" https://GH-proxy.org ", "https://gh-proxy.org/"),
+            (
+                "https://example.org:8443/gh///",
+                "https://example.org:8443/gh/",
+            ),
+        ] {
+            assert_eq!(UpdateMirror::parse(input).unwrap().prefix(), expected);
+        }
+    }
+
+    #[test]
+    fn each_transfer_tries_direct_first_and_retries_only_transport_errors_once() {
+        let mirror = UpdateMirror::parse("https://mirror.example/gh").unwrap();
+        for file in [
+            "runner-gt.json",
+            "runner-gt.json.sig",
+            "package.deb",
+            "installer.exe.sig",
+        ] {
+            let url =
+                format!("https://github.com/NewNoob2002/runner/releases/latest/download/{file}");
+            let mut calls = Vec::new();
+            let result = direct_then_mirror(&url, Some(&mirror), |target| {
+                calls.push(target.to_owned());
+                Err::<(), _>(anyhow::anyhow!("interrupted").context(ResponseRead))
+            });
+            assert!(result.is_err());
+            assert_eq!(
+                calls,
+                [url.clone(), format!("https://mirror.example/gh/{url}")]
+            );
+            assert_eq!(
+                direct_then_mirror(&url, Some(&mirror), |target| Ok(target.to_owned())).unwrap(),
+                url
+            );
+            for (configured, error) in [
+                (None, anyhow::anyhow!("network").context(ResponseRead)),
+                (Some(&mirror), anyhow::anyhow!("disk full")),
+            ] {
+                let mut error = Some(error);
+                let result: Result<()> = direct_then_mirror(&url, configured, |target| {
+                    assert_eq!(target, url);
+                    Err(error.take().unwrap())
+                });
+                assert!(result.is_err());
+            }
+        }
+    }
 
     #[test]
     fn only_a_configured_gt_key_enables_updates() {

@@ -8,17 +8,15 @@ Install Runner and connect an agent CLI to start running solo chats and multi-ag
 
 ## Download the app
 
-Download the latest stable release from [Runner downloads](https://runnersh.dev/downloads/) or [GitHub Releases](https://github.com/yicheng47/runner/releases/latest).
+Download the latest Windows or Linux build from [Runner GT on GitHub Releases](https://github.com/NewNoob2002/runner/releases/latest).
 
 | Platform | Package | Requirements |
 | --- | --- | --- |
-| macOS | Signed and notarized `…-arm64.dmg` (Apple Silicon) or `…-x64.dmg` (Intel) | macOS 12 or later |
-| Windows | Signed `Runner-Setup-…-x64.exe` | Windows 10 version 1809 or later, x64 |
-| Linux (beta) | Signed `Runner_…_linux-….deb` or `.tar.gz` | glibc 2.35+ (Ubuntu 22.04+), kernel 5.3+, ARM64 or x86_64 |
+| Windows | `Runner-GT-Setup-…-x64.exe` | Windows 10 version 1809 or later, x64 |
+| Linux (beta) | Signed `Runner-GT_…_linux-….deb` or `.tar.gz` | glibc 2.35+ (Ubuntu 22.04+), kernel 5.3+, ARM64 or x86_64 |
 
-- **macOS:** Open the disk image, drag Runner into Applications, and launch it. Check **Apple menu → About This Mac** if you are unsure whether your Mac is Apple Silicon or Intel (the Intel build has not yet been verified on Intel hardware).
 - **Windows:** Run the installer and launch Runner from the Start menu. Windows ARM64 is not supported.
-- **Linux (beta):** On Debian or Ubuntu, run `sudo apt install ./Runner_<version>_linux-<arm64|x64>.deb`; on other distributions, extract the tarball and run `install.sh`. Linux support has been verified on an Ubuntu 26.04 ARM64 VM; native hardware, x86_64, and other distributions remain in beta. See [Linux build and install instructions](https://github.com/yicheng47/runner/blob/main/docs/arch/linux.md) on `main` for details.
+- **Linux (beta):** On Debian or Ubuntu, run `sudo apt install ./Runner-GT_<version>_linux-<arm64|x64>.deb`. On other distributions, extract the tarball and run `install.sh`.
 
 ## Set up an agent
 
@@ -36,21 +34,25 @@ Open **Settings → General → Command line** to check the `runner` CLI. It is 
 
 - **macOS:** Runner links `runner` automatically when `~/.local/bin` or a writable `/usr/local/bin` is on your login `PATH`; otherwise click **Install**.
 - **Windows:** Runner adds its command directory to your user `PATH`; open a new terminal to pick it up.
-- **Linux:** Package installers provide `runner`, `runnerd`, and `runner-app` directly (`~/.local/bin` for tarball installs, `/usr/bin` for `.deb`).
+- **Linux:** Package installers provide `runner-gt`, `runnerd-gt`, and `runner-gt-app` directly (`~/.local/bin` for tarball installs, `/usr/bin` for `.deb`).
 
-Verify the command in a new terminal:
+In a new terminal, use `runner-gt` on Linux and `runner` on Windows. On Linux, run the following commands.
 
 ```sh
-runner --version
-runner help
+runner-gt --version
+runner-gt help
 ```
 
 Keep **Runner skill for agents** turned on in the same section so detected agents automatically know how to read `runner help agents` and coordinate through the CLI.
 
 ## Updates
 
-Packaged builds check for updates automatically and update in place without losing settings, chats, or missions. When an update is available, click the update icon beside the Runner name in the left sidebar (or open **Settings → Updates**). Choosing **Restart to update** relaunches Runner on the new version and resumes previously running sessions.
+Production builds on Linux and Windows check for Runner GT updates at startup and every six hours. If **Settings → Updates** reports a missing or invalid public key, manually install a GT release that includes the key. Online updates are disabled on macOS. When an update is ready, choose **Restart to update** to install it and relaunch.
 
-Stable, Nightly, and Preview Nightly builds share the same data directory, so your settings and history carry over if you switch channels. If an update fails or you need platform-specific update or SmartScreen/SSH notes, see [Troubleshooting](../guides/troubleshooting.md).
+GT connects directly to GitHub by default. To add a fallback, go to **Settings → Updates → Download mirror**, choose **Edit**, enter an HTTPS prefix such as `https://gh-proxy.org/`, and choose **Save**. Omit credentials, queries and fragments. Choose **Use direct connection** to remove the mirror.
+
+For each manifest, signature or package, GT tries GitHub first. If the transfer fails, GT prepends the mirror prefix to the full GitHub URL and retries once. The mirror can see the requested file URL. GT checks signatures and versions from either source and rejects downgrades. Failed verification blocks installation.
+
+For installation or authorization problems, see [Troubleshooting](../guides/troubleshooting.md).
 
 Next: [start your first chat](first-chat.md) or [run your first mission](first-mission.md).
