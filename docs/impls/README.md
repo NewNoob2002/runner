@@ -6,6 +6,8 @@ A plan is written on its feature's branch and lands in the pull request with the
 
 ## Active
 
+[Discover nodes and operate remote missions from the CLI](1537-remote-cli.md) ([#1537](https://github.com/yicheng47/runner/issues/1537)): Slice 1 (`runner node list|show`, global `--node`, crewless companion `StartMission`, and remote mission launch/lifecycle); follow-ups tracked in [#1806](https://github.com/yicheng47/runner/issues/1806), [#1807](https://github.com/yicheng47/runner/issues/1807), and [#1808](https://github.com/yicheng47/runner/issues/1808).
+
 [Remote control's 0.22 program](remote-control/README.md) ([#1611](https://github.com/yicheng47/runner/issues/1611)): terminal resume, direct connections over Tailscale, instant typing, remote polish and SSH hosts, in that order. Its [plan](remote-control/plan.md) has each step's detail.
 
 Terminal capture and input from the CLI ([#1530](https://github.com/yicheng47/runner/issues/1530)) shipped in 0.22.2 ([#1748](https://github.com/yicheng47/runner/pull/1748), [#1762](https://github.com/yicheng47/runner/pull/1762)); its canonical spec is archived at [1530-pane-io.md](../features/archive/1530-pane-io.md) and its tactical two-PR plan was deleted in the 0.22.2 sweep (available at [v0.22.2](https://github.com/yicheng47/runner/blob/v0.22.2/docs/impls/1530-pane-io.md)).
