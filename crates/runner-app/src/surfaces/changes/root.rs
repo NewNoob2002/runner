@@ -148,9 +148,6 @@ impl ChangesView {
                     && same
                 {
                     state.root = root;
-                    if self.shown {
-                        self.load_snapshot_inner(true, true, false, cx);
-                    }
                 } else {
                     self.files_scroll = UniformListScrollHandle::new();
                     let entity_id = cx.entity_id();
@@ -178,6 +175,8 @@ impl ChangesView {
                         selected_path: None,
                         highlighted_list_row: 0,
                         snapshot_seq: 0,
+                        in_flight_snapshot_seq: None,
+                        pending_snapshot: None,
                         files_seq: 0,
                     }));
                     if let Body::Root(state) = &self.body
@@ -188,9 +187,6 @@ impl ChangesView {
                         self.pending_restore = None;
                     }
                     self.notify_owner(cx);
-                    if self.shown {
-                        self.load_snapshot_inner(true, true, false, cx);
-                    }
                 }
             }
             Ok(FilesRootOutcome::ChooseFolder) => {
@@ -224,7 +220,10 @@ impl ChangesView {
             self.viewer
                 .update(cx, |viewer, cx| viewer.sync_root(root_outcome, cx));
         }
-        self.watched_root_changed(cx);
+        let watch_loaded = self.watched_root_changed(cx);
+        if same && self.shown && !watch_loaded {
+            self.load_snapshot_inner(true, true, false, cx);
+        }
         cx.notify();
     }
 
@@ -327,11 +326,11 @@ impl ChangesView {
 
     // ── Watch & live events ────────────────────────────────────────────
 
-    fn watched_root_changed(&mut self, cx: &mut Context<Self>) {
+    fn watched_root_changed(&mut self, cx: &mut Context<Self>) -> bool {
         if self.watched.as_deref() != self.watched_git_root() {
             self.unwatch(cx);
         }
-        self.sync_watch(cx);
+        self.sync_watch(cx)
     }
 
     fn chain_watch(
@@ -357,7 +356,11 @@ impl ChangesView {
         }
     }
 
-    pub(super) fn sync_watch(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sync_watch(&mut self, cx: &mut Context<Self>) -> bool {
+        self.sync_watch_inner(true, cx)
+    }
+
+    fn sync_watch_inner(&mut self, load_on_watch: bool, cx: &mut Context<Self>) -> bool {
         let wanted = self
             .shown
             .then(|| self.watched_git_root().map(Path::to_path_buf))
@@ -370,23 +373,25 @@ impl ChangesView {
         {
             self.unwatch(cx);
             self.resolve(cx);
-            return;
+            return false;
         }
         if self.watched == wanted {
-            return;
+            return false;
         }
         self.unwatch(cx);
         let Some(root) = wanted else {
-            return;
+            return false;
         };
         let has_root = matches!(&self.body, Body::Root(_));
         self.watched = Some(root.clone());
         self.chain_watch(cx, move |client| {
             let _ = client.files_watch(&root);
         });
-        if has_root {
+        if load_on_watch && has_root {
             self.load_snapshot_inner(true, true, false, cx);
+            return true;
         }
+        false
     }
 
     pub(super) fn on_files_event(&mut self, event: &FilesEvent, cx: &mut Context<Self>) {
@@ -406,7 +411,12 @@ impl ChangesView {
                     }
                 }
             }
-            FilesEvent::Status { root, .. } => {
+            FilesEvent::Status {
+                root,
+                initial,
+                after_change,
+                ..
+            } => {
                 if self.shown
                     && self
                         .watched_git_root()
@@ -416,8 +426,16 @@ impl ChangesView {
                         if !*waking {
                             self.resolve(cx);
                         }
-                    } else {
+                    } else if !*initial && !*after_change {
+                        // Startup status is already covered by `sync_watch`'s initial
+                        // load, and a flush-paired status is covered by its `Changed`
+                        // event (#1631).
                         self.load_snapshot(cx);
+                    } else {
+                        #[cfg(test)]
+                        {
+                            self.skipped_status_events += 1;
+                        }
                     }
                 }
             }
@@ -442,7 +460,7 @@ impl ChangesView {
                 }
                 if *rewatch {
                     self.watched = None;
-                    self.sync_watch(cx);
+                    self.sync_watch_inner(false, cx);
                 }
                 self.load_snapshot(cx);
             }

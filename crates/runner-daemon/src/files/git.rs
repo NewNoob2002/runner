@@ -1362,6 +1362,8 @@ mod tests {
         let event = runner_core::protocol::files::FilesStatusChanged {
             root: "/repo".into(),
             status,
+            initial: false,
+            after_change: false,
         };
         let frame =
             runner_core::protocol::wire::Frame::json(runner_core::protocol::wire::EVENT, &event)

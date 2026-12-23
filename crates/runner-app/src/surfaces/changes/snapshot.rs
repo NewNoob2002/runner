@@ -20,14 +20,65 @@ impl ChangesView {
         allow_preview_replace: bool,
         cx: &mut Context<Self>,
     ) {
+        self.load_snapshot_with_options(
+            reload_same_diff,
+            clear_error,
+            allow_preview_replace,
+            false,
+            cx,
+        );
+    }
+
+    pub(super) fn load_snapshot_invalidating_in_flight(
+        &mut self,
+        reload_same_diff: bool,
+        clear_error: bool,
+        allow_preview_replace: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.load_snapshot_with_options(
+            reload_same_diff,
+            clear_error,
+            allow_preview_replace,
+            true,
+            cx,
+        );
+    }
+
+    fn load_snapshot_with_options(
+        &mut self,
+        reload_same_diff: bool,
+        clear_error: bool,
+        allow_preview_replace: bool,
+        invalidate_in_flight: bool,
+        cx: &mut Context<Self>,
+    ) {
         let settings_snapshot = files::settings(cx).cloned();
         let Body::Root(state) = &mut self.body else {
             return;
         };
+        if state.in_flight_snapshot_seq.is_some() {
+            if invalidate_in_flight {
+                state.snapshot_seq += 1;
+                state.files_seq += 1;
+            }
+            let req = SnapshotRequest {
+                reload_same_diff,
+                clear_error,
+                allow_preview_replace,
+                invalidate_in_flight,
+            };
+            match &mut state.pending_snapshot {
+                Some(pending) => pending.merge(req),
+                None => state.pending_snapshot = Some(req),
+            }
+            return;
+        }
         state.snapshot_seq += 1;
         state.files_seq += 1;
         let seq = state.snapshot_seq;
         let files_seq = state.files_seq;
+        state.in_flight_snapshot_seq = Some(seq);
         let root_path = state.root.path.clone();
         let known_top_and_branch = state
             .commits
@@ -50,6 +101,10 @@ impl ChangesView {
             SelectedTarget::Commit(id) => Some(id.clone()),
             _ => None,
         };
+        #[cfg(test)]
+        {
+            self.snapshot_loads += 1;
+        }
         #[cfg(test)]
         let hold_rx = self.hold_snapshots.then(|| {
             let (tx, rx) = futures::channel::oneshot::channel();
@@ -131,6 +186,24 @@ impl ChangesView {
         .detach();
     }
 
+    fn drain_pending_snapshot(&mut self, cx: &mut Context<Self>) {
+        let pending = match &mut self.body {
+            Body::Root(state) if self.shown && state.in_flight_snapshot_seq.is_none() => {
+                state.pending_snapshot.take()
+            }
+            _ => None,
+        };
+        if let Some(req) = pending {
+            self.load_snapshot_with_options(
+                req.reload_same_diff,
+                req.clear_error,
+                req.allow_preview_replace,
+                req.invalidate_in_flight,
+                cx,
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_snapshot(
         &mut self,
@@ -142,11 +215,19 @@ impl ChangesView {
         result: Result<SnapshotPayload, ClientError>,
         cx: &mut Context<Self>,
     ) {
-        let is_current = match &self.body {
-            Body::Root(state) => self.shown && seq >= state.snapshot_seq,
+        let is_current = match &mut self.body {
+            Body::Root(state) => {
+                if state.in_flight_snapshot_seq == Some(seq) {
+                    state.in_flight_snapshot_seq = None;
+                }
+                self.shown && seq >= state.snapshot_seq
+            }
             _ => false,
         };
         if !is_current {
+            if self.shown {
+                self.drain_pending_snapshot(cx);
+            }
             return;
         }
         let payload = match result {
@@ -158,6 +239,7 @@ impl ChangesView {
                 }
                 self.error = Some(msg.into());
                 cx.notify();
+                self.drain_pending_snapshot(cx);
                 return;
             }
         };
@@ -283,6 +365,7 @@ impl ChangesView {
         }
         if files_seq < prev_files_seq && next_target == prev_target && active_files_opt.is_none() {
             cx.notify();
+            self.drain_pending_snapshot(cx);
             return;
         }
         let active_files = active_files_opt.unwrap_or_else(|| {
@@ -308,6 +391,7 @@ impl ChangesView {
             allow_preview_replace,
             cx,
         );
+        self.drain_pending_snapshot(cx);
     }
 
     pub(super) fn select_target(&mut self, target: SelectedTarget, cx: &mut Context<Self>) {

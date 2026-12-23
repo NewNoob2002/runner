@@ -4236,3 +4236,223 @@ fn prepare_diff_body_detects_text_classified_raster_preserves_lfs_and_rejects_ov
         _ => panic!("expected PreparedDiffBody::Svg with TooManyPixels side"),
     }
 }
+
+#[test]
+fn opening_and_single_file_edit_load_snapshot_once_1631() {
+    use runner_core::protocol::files::{
+        FilesChanged, FilesStatusChanged, GitStatus, FILES_CHANGED_EVENT, FILES_STATUS_EVENT,
+    };
+
+    let mut h = harness(None);
+    let worktree_path = h.worktree.clone();
+    // Create `feat/alt` at the pre-commit tip before opening/watching so Step 3
+    // performs a single atomic `git commit --allow-empty` and Step 4 switches
+    // base to `feat/alt` (1 commit behind HEAD).
+    git(&worktree_path, &["branch", "feat/alt"]);
+    let events = h
+        .store
+        .read_with(&h.visual, |store, _| store.test_core.events.clone());
+    let mut sent = events.subscribe();
+
+    // 1. Opening Changes runs exactly one snapshot load even after the watcher's
+    //    startup `FILES_STATUS_EVENT` (`initial: true`) is delivered to ChangesView.
+    h.show(Some(mission_ctx("on-worktree")));
+    let mut saw_startup_status = false;
+    h.wait(
+        "initial snapshot and startup FILES_STATUS_EVENT delivered",
+        |h| {
+            while let Ok(event) = sent.try_recv() {
+                if event.name == FILES_STATUS_EVENT
+                    && serde_json::from_value::<FilesStatusChanged>(event.payload).is_ok_and(|u| {
+                        u.initial
+                            && runner_core::app_paths::same_checkout_path(&u.root, &worktree_path)
+                    })
+                {
+                    saw_startup_status = true;
+                }
+            }
+            saw_startup_status
+                && h.read(|v| {
+                    v.skipped_status_events >= 1
+                        && match &v.body {
+                            super::Body::Root(s) => {
+                                s.commits.is_some()
+                                    && s.in_flight_snapshot_seq.is_none()
+                                    && s.pending_snapshot.is_none()
+                            }
+                            _ => false,
+                        }
+                })
+        },
+    );
+    h.settle();
+    assert_eq!(
+        h.read(|v| v.snapshot_loads),
+        1,
+        "opening ChangesView must trigger only 1 load_snapshot"
+    );
+
+    // 2. Editing a clean tracked file emits both `files/changed` and
+    //    `files/status` (`after_change: true`), yet triggers only 1 additional load.
+    let skipped_before_edit = h.read(|v| v.skipped_status_events);
+    std::fs::write(
+        worktree_path.join("src/sub/util.rs"),
+        "pub fn util() -> i32 { 2 }\n",
+    )
+    .unwrap();
+    let mut saw_edit_changed = false;
+    let mut saw_edit_status = false;
+    h.wait(
+        "single edit reflected with both watcher events delivered",
+        |h| {
+            while let Ok(event) = sent.try_recv() {
+                if event.name == FILES_CHANGED_EVENT {
+                    if serde_json::from_value::<FilesChanged>(event.payload).is_ok_and(|c| {
+                        runner_core::app_paths::same_checkout_path(&c.root, &worktree_path)
+                            && (c.paths.iter().any(|p| p == "src/sub/util.rs")
+                                || (c.paths.is_empty() && c.folders == [""]))
+                    }) {
+                        saw_edit_changed = true;
+                    }
+                } else if event.name == FILES_STATUS_EVENT
+                    && serde_json::from_value::<FilesStatusChanged>(event.payload).is_ok_and(|u| {
+                        u.after_change
+                            && runner_core::app_paths::same_checkout_path(&u.root, &worktree_path)
+                            && u.status.entries.iter().any(|e| e.path == "src/sub/util.rs")
+                    })
+                {
+                    saw_edit_status = true;
+                }
+            }
+            saw_edit_changed
+                && saw_edit_status
+                && h.read(|v| {
+                    v.skipped_status_events > skipped_before_edit
+                        && match &v.body {
+                            super::Body::Root(s) => {
+                                s.uncommitted_count == 1
+                                    && s.in_flight_snapshot_seq.is_none()
+                                    && s.pending_snapshot.is_none()
+                            }
+                            _ => false,
+                        }
+                })
+        },
+    );
+    h.settle();
+    assert_eq!(
+        h.read(|v| v.snapshot_loads),
+        2,
+        "single disk edit emitting Changed + Status must trigger only 1 load_snapshot"
+    );
+
+    // 3. A standalone git metadata change (empty commit -> `FILES_STATUS_EVENT`
+    //    with `initial: false, after_change: false`) is NOT lost and triggers +1 load.
+    let before_total = h.read(|v| match &v.body {
+        super::Body::Root(s) => s.commits.as_ref().unwrap().total,
+        _ => 0,
+    });
+    git(
+        &worktree_path,
+        &["commit", "-q", "--allow-empty", "-m", "empty commit"],
+    );
+    h.wait("standalone git metadata commit refreshes snapshot", |h| {
+        h.read(|v| match &v.body {
+            super::Body::Root(s) => {
+                s.commits
+                    .as_ref()
+                    .is_some_and(|c| c.total == before_total + 1)
+                    && s.in_flight_snapshot_seq.is_none()
+                    && s.pending_snapshot.is_none()
+            }
+            _ => false,
+        })
+    });
+    let loads_after_commit = h.read(|v| v.snapshot_loads);
+    assert_eq!(
+        loads_after_commit, 3,
+        "standalone git status event must trigger exactly +1 snapshot refresh"
+    );
+
+    // 4. Coalescing + stale-result safety: multiple triggers while a snapshot is
+    //    in flight coalesce into a single follow-up, and invalidating the in-flight
+    //    snapshot on `pick_base` prevents the stale result from overwriting the new base.
+    let view = h.view();
+    view.update(&mut h.visual, |v, cx| {
+        v.set_hold_snapshots(true);
+        v.receive(
+            crate::surfaces::files::FilesEvent::Changed(FilesChanged {
+                root: worktree_path.clone(),
+                folders: vec![String::new()],
+                paths: vec!["src/sub/util.rs".into()],
+                root_missing: false,
+            }),
+            cx,
+        );
+    });
+    h.wait("first held snapshot started", |h| {
+        h.read(|v| v.held_snapshots_len() == 1)
+    });
+    assert_eq!(h.read(|v| v.snapshot_loads), loads_after_commit + 1);
+
+    // Fire two additional events and switch base while the first snapshot is still held.
+    h.host
+        .update(&mut h.visual, |_, window, cx| {
+            view.update(cx, |v, cx| {
+                v.receive(
+                    crate::surfaces::files::FilesEvent::Changed(FilesChanged {
+                        root: worktree_path.clone(),
+                        folders: vec![String::new()],
+                        paths: vec!["src/sub/util.rs".into()],
+                        root_missing: false,
+                    }),
+                    cx,
+                );
+                v.receive(
+                    crate::surfaces::files::FilesEvent::Status {
+                        root: worktree_path.clone(),
+                        status: crate::surfaces::files::tree::PreparedStatus::new(
+                            GitStatus::default(),
+                        ),
+                        initial: false,
+                        after_change: false,
+                    },
+                    cx,
+                );
+                v.pick_base(Some("refs/heads/feat/alt".into()), window, cx);
+            });
+        })
+        .unwrap();
+    h.settle();
+    assert_eq!(
+        h.read(|v| v.held_snapshots_len()),
+        1,
+        "in-flight snapshot prevents concurrent duplicate loads"
+    );
+    assert_eq!(h.read(|v| v.snapshot_loads), loads_after_commit + 1);
+
+    // Release the stale held snapshot: it must be discarded and followed by exactly 1
+    // coalesced load reflecting the newly picked base (`feat/alt`, 1 commit ahead).
+    view.update(&mut h.visual, |v, _| {
+        v.set_hold_snapshots(false);
+        assert_eq!(v.release_held_snapshots(), 1);
+    });
+    h.wait(
+        "coalesced follow-up applies new base without stale overwrite",
+        |h| {
+            h.has("CHANGES_BASE_CHIP feat/alt")
+                && h.has("CHANGES_BRANCH_COUNT 1 commit")
+                && h.read(|v| match &v.body {
+                    super::Body::Root(s) => {
+                        s.in_flight_snapshot_seq.is_none() && s.pending_snapshot.is_none()
+                    }
+                    _ => false,
+                })
+        },
+    );
+    assert_eq!(
+        h.read(|v| v.snapshot_loads),
+        loads_after_commit + 2,
+        "all queued mid-flight triggers must coalesce into exactly 1 follow-up load"
+    );
+}

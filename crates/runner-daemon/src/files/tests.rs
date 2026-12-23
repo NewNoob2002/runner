@@ -1895,3 +1895,43 @@ fn status_runs_waits_for_watch_initial_and_shares_single_run_1631() {
     assert_eq!(exec_count.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert!(runs.roots.lock().unwrap().is_empty());
 }
+
+#[test]
+fn files_status_event_marks_initial_and_after_change_accurately_1631() {
+    use runner_core::protocol::files::FilesStatusChanged;
+    let fixture = repo();
+    let root = fixture.path();
+    let (files, mut rx) = service();
+
+    // 1. Startup watch emits `initial: true, after_change: false`.
+    files.watch(1, root.to_path_buf()).unwrap();
+    let startup: FilesStatusChanged =
+        serde_json::from_value(next_event(&mut rx, root, FILES_STATUS_EVENT).payload).unwrap();
+    assert!(startup.initial);
+    assert!(!startup.after_change);
+    events_during(&mut rx, root, Duration::from_millis(700));
+
+    // 2. Disk edit emits `files/changed` then `files/status` with `after_change: true`.
+    std::fs::write(root.join("a.txt"), "a\nedited\n").unwrap();
+    let events = events_during(
+        &mut rx,
+        root,
+        super::watch::MAX_WAIT + Duration::from_secs(1),
+    );
+    assert_eq!(
+        events.iter().map(|e| e.name).collect::<Vec<_>>(),
+        [FILES_CHANGED_EVENT, FILES_STATUS_EVENT]
+    );
+    let edit_status: FilesStatusChanged =
+        serde_json::from_value(events[1].payload.clone()).unwrap();
+    assert!(!edit_status.initial);
+    assert!(edit_status.after_change);
+
+    // 3. Standalone git commit (git-only metadata/index change) emits `initial: false, after_change: false`.
+    git(root, &["add", "a.txt"]);
+    git(root, &["commit", "-q", "-m", "commit edit"]);
+    let commit_status: FilesStatusChanged =
+        serde_json::from_value(next_event(&mut rx, root, FILES_STATUS_EVENT).payload).unwrap();
+    assert!(!commit_status.initial);
+    assert!(!commit_status.after_change);
+}

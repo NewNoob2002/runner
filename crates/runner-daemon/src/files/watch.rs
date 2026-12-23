@@ -264,7 +264,9 @@ impl Watch {
         }
         self.watch_root(&mut watcher);
         if self.repo.is_some() {
-            self.refresh_status(&mut watcher, true);
+            if self.refresh_status_inner(&mut watcher, true).is_some() {
+                self.emit_status(true, false);
+            }
         } else {
             self.watch_start = None;
         }
@@ -294,9 +296,10 @@ impl Watch {
                 next_poll = Instant::now() + POLL;
                 if self.repo.is_some()
                     && !self.root_missing
-                    && self.refresh_status(&mut watcher, false)
+                    && self.refresh_status_inner(&mut watcher, false) == Some(true)
                 {
                     self.emit_changed(vec![String::new()], Vec::new(), false);
+                    self.emit_status(false, true);
                 }
             }
         }
@@ -356,24 +359,24 @@ impl Watch {
                 continue;
             }
             self.root_missing = false;
-            let status_changed = self.repo.is_some() && self.refresh_wsl_status(false);
+            let status_changed = self.repo.is_some() && self.refresh_wsl_status_inner(false);
             let (changed_folders, changed_paths, git_meta_changed) = self.poll_wsl_stamps();
             if status_changed {
                 // Pass empty `paths` on status changes so `FilesView` rescans
                 // all expanded folders and `UnifiedViewer` reloads open tabs,
-                // matching host polling (`watch.rs:288`).
+                // matching host polling (`watch.rs`). Emit `files/changed`
+                // before `files/status` with `after_change: true` so
+                // `ChangesView` runs a single refresh.
                 self.emit_changed(vec![String::new()], Vec::new(), false);
-            } else if !changed_folders.is_empty() || !changed_paths.is_empty() {
-                self.emit_changed(changed_folders, changed_paths, false);
-            }
-            if git_meta_changed && !status_changed && self.repo.is_some() {
-                self.events.emit(
-                    FILES_STATUS_EVENT,
-                    &FilesStatusChanged {
-                        root: self.root.clone(),
-                        status: self.status.clone(),
-                    },
-                );
+                self.emit_status(false, true);
+            } else {
+                let emitted_changed = !changed_folders.is_empty() || !changed_paths.is_empty();
+                if emitted_changed {
+                    self.emit_changed(changed_folders, changed_paths, false);
+                }
+                if git_meta_changed && self.repo.is_some() {
+                    self.emit_status(false, emitted_changed);
+                }
             }
         }
     }
@@ -405,7 +408,10 @@ impl Watch {
             *top = self.repo.as_ref().map(|repo| repo.top.clone());
         }
         if self.repo.is_some() {
-            self.refresh_wsl_status(emit_first_status);
+            let changed = self.refresh_wsl_status_inner(emit_first_status);
+            if emit_first_status || changed {
+                self.emit_status(emit_first_status, false);
+            }
         } else {
             self.watch_start = None;
         }
@@ -413,7 +419,7 @@ impl Watch {
         true
     }
 
-    fn refresh_wsl_status(&mut self, first: bool) -> bool {
+    fn refresh_wsl_status_inner(&mut self, first: bool) -> bool {
         let Some(status) = (if first {
             self.run_initial_status()
         } else {
@@ -423,15 +429,6 @@ impl Watch {
         };
         let changed = status != self.status;
         self.status = status;
-        if first || changed {
-            self.events.emit(
-                FILES_STATUS_EVENT,
-                &FilesStatusChanged {
-                    root: self.root.clone(),
-                    status: self.status.clone(),
-                },
-            );
-        }
         changed
     }
 
@@ -764,6 +761,28 @@ impl Watch {
             return false;
         }
         self.root_missing = false;
+
+        // Run `git status` before emitting so `files/changed` and `files/status`
+        // reflect the same settled disk state and arrive back-to-back, with
+        // `after_change` telling `ChangesView` that `files/changed` already
+        // covers this flush (#1631).
+        let mut ran_status = false;
+        let mut emit_status = false;
+        if self.repo.is_some() && (files_changed || pending.git) {
+            ran_status = true;
+            match self.refresh_status_inner(watcher, false) {
+                Some(status_changed) => {
+                    emit_status = status_changed
+                        || (pending.git_meta
+                            && runner_core::app_paths::is_existing_dir(&self.root));
+                }
+                None if self.root_missing => {
+                    return true;
+                }
+                None => {}
+            }
+        }
+
         if pending.rescan {
             self.emit_changed(vec![String::new()], Vec::new(), false);
         } else if !pending.paths.is_empty() {
@@ -784,22 +803,8 @@ impl Watch {
                 false,
             );
         }
-        let mut ran_status = false;
-        if self.repo.is_some() && (files_changed || pending.git) {
-            ran_status = true;
-            let status_changed = self.refresh_status(watcher, false);
-            if pending.git_meta
-                && !status_changed
-                && runner_core::app_paths::is_existing_dir(&self.root)
-            {
-                self.events.emit(
-                    FILES_STATUS_EVENT,
-                    &FilesStatusChanged {
-                        root: self.root.clone(),
-                        status: self.status.clone(),
-                    },
-                );
-            }
+        if emit_status {
+            self.emit_status(false, files_changed);
         }
         ran_status
     }
@@ -812,6 +817,18 @@ impl Watch {
                 folders,
                 paths,
                 root_missing,
+            },
+        );
+    }
+
+    fn emit_status(&self, initial: bool, after_change: bool) {
+        self.events.emit(
+            FILES_STATUS_EVENT,
+            &FilesStatusChanged {
+                root: self.root.clone(),
+                status: self.status.clone(),
+                initial,
+                after_change,
             },
         );
     }
@@ -841,9 +858,13 @@ impl Watch {
             .ok()
     }
 
-    /// Runs `git status` and reports it when it changed, or always on the
-    /// first run. Returns whether it changed.
-    fn refresh_status(&mut self, watcher: &mut RecommendedWatcher, first: bool) -> bool {
+    /// Runs `git status` and updates `self.status` (plus Linux ignored watches),
+    /// returning `Some(changed)` on success or `None` on failure.
+    fn refresh_status_inner(
+        &mut self,
+        watcher: &mut RecommendedWatcher,
+        first: bool,
+    ) -> Option<bool> {
         // An event brought this here, so a run that began before it won't do.
         let Some(status) = (if first {
             self.run_initial_status()
@@ -853,27 +874,18 @@ impl Watch {
             if !runner_core::app_paths::is_existing_dir(&self.root) {
                 self.mark_root_missing(watcher, false);
             }
-            return false;
+            return None;
         };
         let changed = status != self.status;
         #[cfg(target_os = "linux")]
         let ignored_changed = (&status.ignored, status.root_ignored)
             != (&self.status.ignored, self.status.root_ignored);
         self.status = status;
-        if first || changed {
-            self.events.emit(
-                FILES_STATUS_EVENT,
-                &FilesStatusChanged {
-                    root: self.root.clone(),
-                    status: self.status.clone(),
-                },
-            );
-        }
         #[cfg(target_os = "linux")]
         if ignored_changed {
             self.watch_root(watcher);
         }
-        changed
+        Some(changed)
     }
 
     #[cfg(not(target_os = "linux"))]

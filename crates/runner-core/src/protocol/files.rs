@@ -424,6 +424,12 @@ pub struct FilesChanged {
 pub struct FilesStatusChanged {
     pub root: PathBuf,
     pub status: GitStatus,
+    /// True for a watcher's startup snapshot rather than a live change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub initial: bool,
+    /// True when emitted alongside a `files/changed` event in the same flush.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_change: bool,
 }
 
 #[cfg(test)]

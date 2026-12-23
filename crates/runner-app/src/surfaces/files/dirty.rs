@@ -516,7 +516,7 @@ impl DirtyTracker {
             return;
         }
         match event {
-            FilesEvent::Status { root, status } => {
+            FilesEvent::Status { root, status, .. } => {
                 if self
                     .watched
                     .as_deref()
@@ -606,6 +606,8 @@ mod tests {
                             changed: 3,
                             ..Default::default()
                         }),
+                        initial: false,
+                        after_change: false,
                     },
                     cx,
                 );
@@ -619,6 +621,8 @@ mod tests {
                             changed: 2,
                             ..Default::default()
                         }),
+                        initial: false,
+                        after_change: false,
                     },
                     cx,
                 );
