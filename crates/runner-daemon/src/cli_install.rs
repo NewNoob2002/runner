@@ -839,15 +839,17 @@ mod tests {
                 .to_string_lossy()
                 .into_owned(),
         );
-        let package = inputs.local_bin.parent().unwrap().join("lib/runner");
+        let package = inputs.local_bin.parent().unwrap().join("lib/runner-gt");
         fs::create_dir_all(&package).unwrap();
         fs::create_dir_all(&inputs.local_bin).unwrap();
         let source = package.join("runner-agent-cli");
         fs::write(&source, b"package CLI").unwrap();
         let marker = package.join("install-layout-v1");
         fs::write(&marker, "runner-linux-package-v1\n").unwrap();
-        let link = inputs.local_bin.join("runner");
-        std::os::unix::fs::symlink("../lib/runner/runner-agent-cli", &link).unwrap();
+        let link = inputs
+            .local_bin
+            .join(command_install::runner_command_name(false));
+        std::os::unix::fs::symlink("../lib/runner-gt/runner-agent-cli", &link).unwrap();
         let mut registry = FakeRegistry::default();
         let mut escalation = FakeEscalation::default();
         assert_eq!(
@@ -871,7 +873,7 @@ mod tests {
         );
         fs::write(&marker, "runner-linux-package-v1\n").unwrap();
         fs::remove_file(&link).unwrap();
-        std::os::unix::fs::symlink("../lib/runner/foreign", &link).unwrap();
+        std::os::unix::fs::symlink("../lib/runner-gt/foreign", &link).unwrap();
         fs::write(package.join("foreign"), b"package CLI").unwrap();
         assert_eq!(
             command_status(&inputs, &registry).unwrap().state,
@@ -924,33 +926,53 @@ mod tests {
 
         assert_eq!(
             install_command_default(&inputs, &mut registry, &mut escalation).unwrap(),
-            CommandActionOutcome::Installed(local.join("runner"))
+            CommandActionOutcome::Installed(
+                local.join(command_install::runner_command_name(false))
+            )
         );
-        assert_eq!(fs::read_link(local.join("runner")).unwrap(), inputs.sidecar);
+        assert_eq!(
+            fs::read_link(local.join(command_install::runner_command_name(false))).unwrap(),
+            inputs.sidecar
+        );
         assert_eq!(
             install_command_default(&inputs, &mut registry, &mut escalation).unwrap(),
-            CommandActionOutcome::AlreadyInstalled(local.join("runner"))
+            CommandActionOutcome::AlreadyInstalled(
+                local.join(command_install::runner_command_name(false))
+            )
         );
         assert!(escalation.scripts.is_empty());
         assert_eq!(
             uninstall_command(&inputs, &mut registry, &mut escalation).unwrap(),
-            CommandActionOutcome::Removed(local.join("runner"))
+            CommandActionOutcome::Removed(local.join(command_install::runner_command_name(false)))
         );
-        assert!(!local.join("runner").exists());
+        assert!(!local
+            .join(command_install::runner_command_name(false))
+            .exists());
 
-        fs::write(local.join("runner"), "foreign").unwrap();
+        fs::write(
+            local.join(command_install::runner_command_name(false)),
+            "foreign",
+        )
+        .unwrap();
         assert_eq!(
             install_command_default(&inputs, &mut registry, &mut escalation).unwrap(),
-            CommandActionOutcome::Foreign(local.join("runner"))
+            CommandActionOutcome::Foreign(local.join(command_install::runner_command_name(false)))
         );
-        assert_eq!(fs::read_to_string(local.join("runner")).unwrap(), "foreign");
+        assert_eq!(
+            fs::read_to_string(local.join(command_install::runner_command_name(false))).unwrap(),
+            "foreign"
+        );
         assert!(matches!(
             uninstall_command(&inputs, &mut registry, &mut escalation).unwrap(),
             CommandActionOutcome::Foreign(_)
         ));
 
-        fs::remove_file(local.join("runner")).unwrap();
-        symlink(temp.path().join("somewhere-else"), local.join("runner")).unwrap();
+        fs::remove_file(local.join(command_install::runner_command_name(false))).unwrap();
+        symlink(
+            temp.path().join("somewhere-else"),
+            local.join(command_install::runner_command_name(false)),
+        )
+        .unwrap();
         assert!(matches!(
             install_command_default(&inputs, &mut registry, &mut escalation).unwrap(),
             CommandActionOutcome::Foreign(_)
@@ -973,8 +995,12 @@ mod tests {
         fs::create_dir_all(&local).unwrap();
         fs::create_dir_all(inputs.sidecar.parent().unwrap()).unwrap();
         fs::write(&inputs.sidecar, "sidecar").unwrap();
-        symlink(&inputs.sidecar, local.join("runner")).unwrap();
-        let shadow = shadow_dir.join("runner");
+        symlink(
+            &inputs.sidecar,
+            local.join(command_install::runner_command_name(false)),
+        )
+        .unwrap();
+        let shadow = shadow_dir.join(command_install::runner_command_name(false));
         fs::write(&shadow, "shadow").unwrap();
         fs::set_permissions(&shadow, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -1002,7 +1028,12 @@ mod tests {
         assert_eq!(escalation.scripts.len(), 1);
         assert_eq!(
             escalation.scripts[0],
-            escalated_link_script(&inputs.sidecar, &inputs.system_bin.join("runner"))
+            escalated_link_script(
+                &inputs.sidecar,
+                &inputs
+                    .system_bin
+                    .join(command_install::runner_command_name(false))
+            )
         );
         assert!(escalation.scripts[0].contains("Application Support"));
         assert!(escalation.scripts[0].contains("Runner'\\\\''s bin"));

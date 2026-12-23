@@ -1,11 +1,11 @@
 # Runner managed user service
 [Unit]
-Description=Runner coding agent daemon
-Documentation=https://github.com/yicheng47/runner
+Description=Runner GT coding agent daemon
+Documentation=https://github.com/NewNoob2002/runner
 
 [Service]
 Type=simple
-ExecStart=/usr/lib/runner/runnerd
+ExecStart=/usr/lib/runner-gt/runnerd
 Restart=no
 KillMode=mixed
 TimeoutStopSec=20

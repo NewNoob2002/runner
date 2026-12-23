@@ -66,7 +66,9 @@ fn app_identity_card(
                                         .text_size(theme::text_heading())
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(theme::text())
-                                        .child("Runner"),
+                                        .child(runner_core::app_paths::app_display_name(cfg!(
+                                            debug_assertions
+                                        ))),
                                 )
                                 .child(
                                     div()

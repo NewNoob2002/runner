@@ -483,7 +483,8 @@ mod tests {
         .unwrap());
         assert!(settings.initialized_command_install);
         assert_eq!(escalation.calls, 0);
-        std::fs::remove_file(local.join("runner")).unwrap();
+        std::fs::remove_file(local.join(runner_core::command_install::runner_command_name(false)))
+            .unwrap();
         assert!(!initialize_command_default_with(
             &mut settings,
             Some(&inputs),
@@ -491,7 +492,9 @@ mod tests {
             &mut escalation
         )
         .unwrap());
-        assert!(!local.join("runner").exists());
+        assert!(!local
+            .join(runner_core::command_install::runner_command_name(false))
+            .exists());
     }
 
     #[cfg(unix)]
@@ -655,7 +658,11 @@ mod tests {
         std::fs::create_dir_all(inputs.sidecar.parent().unwrap()).unwrap();
         std::fs::write(&inputs.sidecar, "sidecar").unwrap();
         std::fs::create_dir_all(&local).unwrap();
-        std::os::unix::fs::symlink(&inputs.sidecar, local.join("runner")).unwrap();
+        std::os::unix::fs::symlink(
+            &inputs.sidecar,
+            local.join(runner_core::command_install::runner_command_name(false)),
+        )
+        .unwrap();
         let mut settings = AppSettings::default();
         assert!(mark_command_install_initialized(&mut settings));
         let mut registry = FakeRegistry::default();
@@ -673,6 +680,8 @@ mod tests {
             &mut escalation
         )
         .unwrap());
-        assert!(!local.join("runner").exists());
+        assert!(!local
+            .join(runner_core::command_install::runner_command_name(false))
+            .exists());
     }
 }

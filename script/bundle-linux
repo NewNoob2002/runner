@@ -87,8 +87,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='runner-linux-', dir=out) as temp:
         temp = Path(temp)
-        tree = temp / f'Runner_{label}_linux-{ARCHES[args.arch][2]}'
-        app = tree / 'lib/runner'
+        tree = temp / f'Runner-GT_{label}_linux-{ARCHES[args.arch][2]}'
+        app = tree / 'lib/runner-gt'
         app.mkdir(parents=True)
         for name in ['Runner', 'runner-agent-cli']:
             shutil.copy2(binary_dir / name, app / name)
@@ -100,11 +100,11 @@ def main():
         shutil.copy2(ROOT / 'script/linux/install.sh', app / 'install.sh')
         shutil.copy2(ROOT / 'script/linux/install.sh', tree / 'install.sh')
         for source, dest in [
-            ('packaging/linux/runnerd.service', 'lib/systemd/user/runnerd.service'),
-            ('packaging/linux/runner.desktop', 'share/applications/runner.desktop'),
-            ('assets/icon.png', 'share/icons/hicolor/256x256/apps/runner.png'),
-            ('assets/icon.png', 'lib/runner/icon.png'),
-            ('crates/runner-app/LICENSE.themes', 'lib/runner/LICENSE.themes'),
+            ('packaging/linux/runnerd.service', 'lib/systemd/user/runnerd-gt.service'),
+            ('packaging/linux/runner-gt.desktop', 'share/applications/runner-gt.desktop'),
+            ('assets/icon.png', 'share/icons/hicolor/256x256/apps/runner-gt.png'),
+            ('assets/icon.png', 'lib/runner-gt/icon.png'),
+            ('crates/runner-app/LICENSE.themes', 'lib/runner-gt/LICENSE.themes'),
         ]:
             target = tree / dest
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -131,16 +131,16 @@ def main():
                 path = control / script
                 path.write_text('#!/bin/sh\nset -eu\ncase "${1:-}" in ' + case + ') ;; *) exit 0 ;; esac\nset -- ' + action + '\n' + aliases)
                 path.chmod(0o755)
-            (control / 'control').write_text(f'''Package: runner
+            (control / 'control').write_text(f'''Package: runner-gt
 Version: {package_version}
 Architecture: {deb_arch}
-Maintainer: Runner maintainers <jason3gb@gmail.com>
+Maintainer: NewNoob2002 <NewNoob2002@users.noreply.github.com>
 Section: devel
 Priority: optional
 Depends: libc6 (>= {glibc}){deb_cxx}, libfontconfig1, libfreetype6, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxcb1, libxcb-render0, libxcb-shape0, libxcb-xfixes0, libxcb-randr0, libxcb-xinput0, libxcb-cursor0, libegl1, libvulkan1, xdg-utils
 Recommends: fonts-noto-cjk, xdg-desktop-portal, dbus-user-session
 Description: Local desktop cockpit for CLI coding agents
- Native GPUI app, runner CLI and opt-in runnerd user service.
+ Native GPUI app, runner-gt CLI and opt-in runnerd-gt user service.
 ''')
             run('dpkg-deb', '--root-owner-group', '--build', str(stage), str(out / f'{tree.name}.deb'))
             shutil.rmtree(control)

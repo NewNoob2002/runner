@@ -21,6 +21,10 @@ mod native;
 #[path = "updater/sparkle_flow.rs"]
 mod sparkle_flow;
 
+/// The engines below read upstream's releases and trust upstream's keys, so a check
+/// would replace this fork with the official app.
+pub const UPDATES_ENABLED: bool = false;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpdateInfo {
     version: String,
@@ -266,17 +270,17 @@ impl Updater {
     }
 
     pub fn is_available(&self) -> bool {
-        self.preview.is_some() || self.native.is_available()
+        self.preview.is_some() || (UPDATES_ENABLED && self.native.is_available())
     }
 
     pub fn start(&self) {
-        if self.preview.is_none() {
+        if UPDATES_ENABLED && self.preview.is_none() {
             self.native.start();
         }
     }
 
     pub fn check_for_updates(&self) {
-        if self.preview.is_none() {
+        if UPDATES_ENABLED && self.preview.is_none() {
             self.native.check_for_updates();
         }
     }

@@ -155,9 +155,9 @@ class VersionTests(unittest.TestCase):
                 self.assertEqual(command[0], 'dpkg-deb')
                 stage = Path(command[-2])
                 package_stages.append(stage)
-                for path in [stage / 'usr', stage / 'usr/lib/runner', stage / 'usr/lib/runner/install-layout-v1', stage / 'usr/lib/runner/LICENSE.themes']:
+                for path in [stage / 'usr', stage / 'usr/lib/runner-gt', stage / 'usr/lib/runner-gt/install-layout-v1', stage / 'usr/lib/runner-gt/LICENSE.themes']:
                     self.assertEqual(path.stat().st_mode & 0o022, 0, str(path))
-                notices = stage / 'usr/lib/runner/LICENSE.themes'
+                notices = stage / 'usr/lib/runner-gt/LICENSE.themes'
                 self.assertEqual(notices.stat().st_mode & 0o777, 0o644)
                 self.assertEqual(notices.read_bytes(), expected_notices)
             previous_umask = os.umask(0o002)
@@ -177,7 +177,7 @@ class VersionTests(unittest.TestCase):
                     self.assertEqual(member.mode & 0o022, 0, member.name)
                     if member.isdir():
                         self.assertEqual(member.mode, 0o755, member.name)
-                notices_member = next((member for member in archive.getmembers() if member.name.endswith('/lib/runner/LICENSE.themes')), None)
+                notices_member = next((member for member in archive.getmembers() if member.name.endswith('/lib/runner-gt/LICENSE.themes')), None)
                 self.assertIsNotNone(notices_member)
                 self.assertEqual(notices_member.mode, 0o644)
                 self.assertEqual(archive.extractfile(notices_member).read(), expected_notices)
@@ -204,8 +204,8 @@ class NativeAliasTests(unittest.TestCase):
                 return subprocess.run(['sh', script, name], env=env, capture_output=True, text=True)
             self.assertEqual(action('check').returncode, 0)
             self.assertEqual(action('install').returncode, 0)
-            runner = root / 'usr/bin/runner'
-            self.assertEqual(os.readlink(runner), '../lib/runner/runner-agent-cli')
+            runner = root / 'usr/bin/runner-gt'
+            self.assertEqual(os.readlink(runner), '../lib/runner-gt/runner-agent-cli')
             self.assertEqual(action('check').returncode, 0)
             self.assertEqual(action('install').returncode, 0)
             runner.unlink()
@@ -214,7 +214,7 @@ class NativeAliasTests(unittest.TestCase):
             self.assertNotEqual(action('install').returncode, 0)
             self.assertEqual(action('remove').returncode, 0)
             self.assertEqual(runner.read_text(), 'FOREIGN')
-            self.assertFalse((root / 'usr/bin/runnerd').is_symlink())
+            self.assertFalse((root / 'usr/bin/runnerd-gt').is_symlink())
             runner.unlink()
             target = root / 'foreign'
             target.write_text('FOREIGN-SYMLINK-TARGET')
@@ -234,7 +234,7 @@ class InstallerTests(unittest.TestCase):
         self.prefix = self.home / '.local'
         self.env = dict(os.environ, HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / '.config'))
         self.tree = self.root / 'archive'
-        package = self.tree / 'lib/runner'
+        package = self.tree / 'lib/runner-gt'
         package.mkdir(parents=True)
         (package / 'Runner').write_text('APP-BYTES')
         (package / 'runner-agent-cli').write_text('CLI-BYTES')
@@ -242,13 +242,13 @@ class InstallerTests(unittest.TestCase):
         (package / 'install-layout-v1').write_text('runner-linux-package-v1\n')
         (package / 'icon.png').write_bytes(b'ICON')
         (package / 'LICENSE.themes').write_bytes((ROOT / 'crates/runner-app/LICENSE.themes').read_bytes())
-        for src, dest in [('packaging/linux/runnerd.service', 'lib/systemd/user/runnerd.service'),
-                          ('packaging/linux/runner.desktop', 'share/applications/runner.desktop'),
+        for src, dest in [('packaging/linux/runnerd.service', 'lib/systemd/user/runnerd-gt.service'),
+                          ('packaging/linux/runner-gt.desktop', 'share/applications/runner-gt.desktop'),
                           ('script/linux/install.sh', 'install.sh')]:
             target = self.tree / dest
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / src, target)
-        icon = self.tree / 'share/icons/hicolor/256x256/apps/runner.png'
+        icon = self.tree / 'share/icons/hicolor/256x256/apps/runner-gt.png'
         icon.parent.mkdir(parents=True)
         icon.write_bytes(b'ICON')
 
@@ -257,19 +257,19 @@ class InstallerTests(unittest.TestCase):
 
     def test_install_upgrade_uninstall_retains_user_data_and_foreign_replacements(self):
         self.assertEqual(self.install().returncode, 0)
-        command = self.prefix / 'bin/runner'
+        command = self.prefix / 'bin/runner-gt'
         self.assertEqual(command.read_text(), 'CLI-BYTES')
-        self.assertEqual((self.prefix / 'bin/runnerd').read_bytes(), command.read_bytes())
+        self.assertEqual((self.prefix / 'bin/runnerd-gt').read_bytes(), command.read_bytes())
         self.assertEqual(
-            (self.prefix / 'lib/runner/LICENSE.themes').read_bytes(),
+            (self.prefix / 'lib/runner-gt/LICENSE.themes').read_bytes(),
             (ROOT / 'crates/runner-app/LICENSE.themes').read_bytes(),
         )
-        data = self.home / '.local/share/com.wycstudios.runner/runner.db'
+        data = self.home / '.local/share/com.newnoob.runner-gt/runner.db'
         data.parent.mkdir(parents=True)
         data.write_text('KEEP-DATABASE')
-        source = self.tree / 'lib/runner/runner-agent-cli'
+        source = self.tree / 'lib/runner-gt/runner-agent-cli'
         source.write_text('NEW-CLI-BYTES')
-        (self.tree / 'lib/runner/runnerd').write_text('NEW-CLI-BYTES')
+        (self.tree / 'lib/runner-gt/runnerd').write_text('NEW-CLI-BYTES')
         self.assertEqual(self.install().returncode, 0)
         self.assertEqual(command.read_text(), 'NEW-CLI-BYTES')
         command.unlink()
@@ -277,35 +277,35 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.install('--uninstall').returncode, 0)
         self.assertEqual(command.read_text(), 'FOREIGN-COMMAND')
         self.assertEqual(data.read_text(), 'KEEP-DATABASE')
-        self.assertFalse((self.prefix / 'lib/runner').exists())
-        self.assertFalse((self.home / '.config/systemd/user/runnerd.service').exists())
+        self.assertFalse((self.prefix / 'lib/runner-gt').exists())
+        self.assertFalse((self.home / '.config/systemd/user/runnerd-gt.service').exists())
 
     def test_refuses_foreign_commands_before_writing(self):
         bin_dir = self.prefix / 'bin'
         bin_dir.mkdir(parents=True)
-        foreign = bin_dir / 'runner'
+        foreign = bin_dir / 'runner-gt'
         foreign.write_text('FOREIGN')
         self.assertNotEqual(self.install().returncode, 0)
         self.assertEqual(foreign.read_text(), 'FOREIGN')
-        self.assertFalse((self.prefix / 'lib/runner').exists())
+        self.assertFalse((self.prefix / 'lib/runner-gt').exists())
 
     def test_custom_prefix_quotes_and_service_is_not_enabled(self):
         self.prefix = self.home / "中文 odd space & 'quote \"double\" % $dollar `tick`"
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        unit = (self.home / '.config/systemd/user/runnerd.service').read_text()
+        unit = (self.home / '.config/systemd/user/runnerd-gt.service').read_text()
         self.assertIn('Restart=no', unit)
         self.assertIn('%%', unit)
         self.assertIn('KillMode=mixed', unit)
         self.assertFalse((self.home / '.config/systemd/user/default.target.wants').exists())
-        desktop = (self.prefix / 'share/applications/runner.desktop').read_text()
+        desktop = (self.prefix / 'share/applications/runner-gt.desktop').read_text()
         self.assertIn('\\$dollar', desktop)
         self.assertEqual(self.install('--uninstall').returncode, 0)
 
     def test_tar_icon_tracks_app_directory_updates_and_remains_owned(self):
         self.assertEqual(self.install().returncode, 0)
-        icon = self.prefix / 'share/icons/hicolor/256x256/apps/runner.png'
-        package = self.prefix / 'lib/runner'
+        icon = self.prefix / 'share/icons/hicolor/256x256/apps/runner-gt.png'
+        package = self.prefix / 'lib/runner-gt'
         self.assertTrue(icon.is_symlink())
         self.assertEqual(icon.read_bytes(), b'ICON')
         # Older tar installers copied the icon; a manual install migrates an owned copy.
@@ -319,8 +319,8 @@ class InstallerTests(unittest.TestCase):
         package.rename(self.root / 'previous-runner')
         next_package.rename(package)
         self.assertEqual(icon.read_bytes(), b'NEXT-RELEASE-ICON')
-        (self.tree / 'lib/runner/icon.png').write_bytes(b'NEXT-RELEASE-ICON')
-        (self.tree / 'share/icons/hicolor/256x256/apps/runner.png').write_bytes(b'NEXT-RELEASE-ICON')
+        (self.tree / 'lib/runner-gt/icon.png').write_bytes(b'NEXT-RELEASE-ICON')
+        (self.tree / 'share/icons/hicolor/256x256/apps/runner-gt.png').write_bytes(b'NEXT-RELEASE-ICON')
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(icon.is_symlink())
@@ -332,15 +332,15 @@ class InstallerTests(unittest.TestCase):
 
     def test_upgrade_and_uninstall_preserve_replaced_foreign_icons(self):
         self.assertEqual(self.install().returncode, 0)
-        icon = self.prefix / 'share/icons/hicolor/256x256/apps/runner.png'
+        icon = self.prefix / 'share/icons/hicolor/256x256/apps/runner-gt.png'
         foreign = self.root / 'foreign-icon'
         foreign.write_bytes(b'FOREIGN-ICON')
         icon.unlink()
         icon.symlink_to(foreign)
-        (self.tree / 'lib/runner/runner-agent-cli').write_text('NEW-CLI')
+        (self.tree / 'lib/runner-gt/runner-agent-cli').write_text('NEW-CLI')
         self.assertNotEqual(self.install().returncode, 0)
         self.assertEqual(foreign.read_bytes(), b'FOREIGN-ICON')
-        self.assertEqual((self.prefix / 'bin/runner').read_text(), 'CLI-BYTES')
+        self.assertEqual((self.prefix / 'bin/runner-gt').read_text(), 'CLI-BYTES')
         icon.unlink()
         icon.write_bytes(b'FOREIGN-REGULAR-ICON')
         self.assertNotEqual(self.install().returncode, 0)
@@ -351,7 +351,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_uninstall_preserves_replacement_unit_and_desktop_symlinks(self):
         self.assertEqual(self.install().returncode, 0)
-        paths = [self.home / '.config/systemd/user/runnerd.service', self.prefix / 'share/applications/runner.desktop']
+        paths = [self.home / '.config/systemd/user/runnerd-gt.service', self.prefix / 'share/applications/runner-gt.desktop']
         for index, path in enumerate(paths):
             foreign = self.root / f'foreign-{index}'
             foreign.write_bytes(path.read_bytes())
@@ -369,7 +369,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertNotEqual(self.install().returncode, 0)
 
     def test_foreign_service_desktop_and_package_directory_are_preserved(self):
-        for path in [self.home / '.config/systemd/user/runnerd.service', self.prefix / 'share/applications/runner.desktop', self.prefix / 'lib/runner/install-layout-v1']:
+        for path in [self.home / '.config/systemd/user/runnerd-gt.service', self.prefix / 'share/applications/runner-gt.desktop', self.prefix / 'lib/runner-gt/install-layout-v1']:
             with self.subTest(path=path):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('FOREIGN')
@@ -382,18 +382,18 @@ def exercise_headless(prefix, home):
     env = {key: value for key, value in os.environ.items() if not key.startswith('RUNNER_') and key != 'SSH_CONNECTION'}
     env.update(HOME=str(home), XDG_DATA_HOME=str(home / 'data'), XDG_CONFIG_HOME=str(home / 'config'))
     home.mkdir(parents=True, exist_ok=True)
-    assert len(str(home / 'data/com.wycstudios.runner/runnerd.sock').encode()) < 100
-    cli = prefix / 'bin/runner'
+    assert len(str(home / 'data/com.newnoob.runner-gt/runnerd.sock').encode()) < 100
+    cli = prefix / 'bin/runner-gt'
     try:
         result = subprocess.run([str(cli), 'role', 'list', '--json'], env=env, capture_output=True, text=True, timeout=75)
         if result.returncode:
             raise AssertionError(f'headless first launch failed: {result.stderr}')
         json.loads(result.stdout)
-        data = home / 'data/com.wycstudios.runner'
+        data = home / 'data/com.newnoob.runner-gt'
         installed = data / 'bin/runner'
-        source = prefix / 'lib/runner/runner-agent-cli'
+        source = prefix / 'lib/runner-gt/runner-agent-cli'
         assert installed.read_bytes() == source.read_bytes(), 'headless app-data CLI bootstrap missing/stale'
-        assert (prefix / 'lib/runner/runnerd').read_bytes() == source.read_bytes(), 'runnerd differs from app sidecar'
+        assert (prefix / 'lib/runner-gt/runnerd').read_bytes() == source.read_bytes(), 'runnerd differs from app sidecar'
     finally:
         stopped = subprocess.run([str(cli), 'daemon', 'stop'], env=env, capture_output=True, text=True, timeout=25)
         if stopped.returncode not in [0, 3]:
@@ -412,30 +412,30 @@ def check_deb_lifecycle(package, scratch):
         return run_captured([*command, *args], check=check)
     dpkg('--install', str(package))
     env = exercise_headless(root / 'usr', scratch / 'home')
-    data = scratch / 'home/data/com.wycstudios.runner/runner.db'
+    data = scratch / 'home/data/com.newnoob.runner-gt/runner.db'
     before = data.read_bytes()
     dpkg('--install', str(package))
-    runner = root / 'usr/bin/runner'
+    runner = root / 'usr/bin/runner-gt'
     runner.unlink()
     runner.write_text('FOREIGN-PACKAGE-COMMAND')
     refused = dpkg('--install', str(package), check=False)
     assert refused.returncode != 0 and runner.read_text() == 'FOREIGN-PACKAGE-COMMAND'
-    dpkg('--remove', 'runner')
-    dpkg('--purge', 'runner')
+    dpkg('--remove', 'runner-gt')
+    dpkg('--purge', 'runner-gt')
     assert runner.read_text() == 'FOREIGN-PACKAGE-COMMAND'
     assert data.read_bytes() == before
-    assert not (root / 'usr/lib/runner').exists()
+    assert not (root / 'usr/lib/runner-gt').exists()
     # Fresh install also refuses an existing foreign command before unpacking payload.
     refused = dpkg('--install', str(package), check=False)
     assert refused.returncode != 0
     assert runner.read_text() == 'FOREIGN-PACKAGE-COMMAND'
-    assert not (root / 'usr/lib/runner').exists()
+    assert not (root / 'usr/lib/runner-gt').exists()
 
 
 def check_packages(directory):
     """Inspect real packages and exercise isolated tar/deb headless install lifetimes."""
     directory = Path(directory).resolve()
-    packages = list(directory.glob('Runner_*_linux-*'))
+    packages = list(directory.glob('Runner-GT_*_linux-*'))
     if not packages:
         raise SystemExit('No Linux packages found')
     for package in packages:
@@ -452,12 +452,12 @@ def check_packages(directory):
                 env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / 'config'))
                 subprocess.run(['sh', str(tree / 'install.sh')], env=env, check=True)
                 env = exercise_headless(prefix, home)
-                data = home / 'data/com.wycstudios.runner/runner.db'
+                data = home / 'data/com.newnoob.runner-gt/runner.db'
                 before = hashlib.sha256(data.read_bytes()).hexdigest()
                 subprocess.run(['sh', str(tree / 'install.sh')], env=env, check=True)
                 subprocess.run(['sh', str(tree / 'install.sh'), '--uninstall'], env=env, check=True)
                 assert hashlib.sha256(data.read_bytes()).hexdigest() == before, 'uninstall changed user database'
-                assert not (prefix / 'lib/runner').exists()
+                assert not (prefix / 'lib/runner-gt').exists()
             elif package.suffix == '.deb':
                 subprocess.run(['dpkg-deb', '--info', str(package)], check=True)
                 listing = subprocess.check_output(['dpkg-deb', '--contents', str(package)], text=True)
@@ -466,7 +466,7 @@ def check_packages(directory):
             else:
                 continue
             if package.suffix == '.deb':
-                for expected in ['usr/lib/runner/Runner', 'usr/lib/runner/runner-agent-cli', 'usr/lib/runner/runnerd', 'usr/lib/runner/LICENSE.themes', 'usr/lib/systemd/user/runnerd.service', 'usr/share/applications/runner.desktop']:
+                for expected in ['usr/lib/runner-gt/Runner', 'usr/lib/runner-gt/runner-agent-cli', 'usr/lib/runner-gt/runnerd', 'usr/lib/runner-gt/LICENSE.themes', 'usr/lib/systemd/user/runnerd-gt.service', 'usr/share/applications/runner-gt.desktop']:
                     if expected not in listing:
                         raise SystemExit(f'{package}: missing {expected}')
         print(hashlib.sha256(package.read_bytes()).hexdigest(), package.name)

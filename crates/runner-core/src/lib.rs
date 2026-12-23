@@ -42,7 +42,7 @@ pub const fn runner_skill_name(debug: bool) -> &'static str {
     if debug {
         "runner-dev"
     } else {
-        "runner"
+        "runner-gt"
     }
 }
 

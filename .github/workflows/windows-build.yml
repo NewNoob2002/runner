@@ -84,7 +84,7 @@ jobs:
       - name: Upload installer
         uses: actions/upload-artifact@v4
         with:
-          name: runner-windows-x64-${{ inputs.channel }}
-          path: target/x86_64-pc-windows-msvc/release/Runner-Setup-*-x64.exe
+          name: runner-gt-windows-x64-${{ inputs.channel }}
+          path: target/x86_64-pc-windows-msvc/release/Runner-GT-Setup-*-x64.exe
           if-no-files-found: error
           retention-days: 14

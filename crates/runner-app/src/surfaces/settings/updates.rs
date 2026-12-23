@@ -9,7 +9,7 @@ use gpui::{
 use runner_app::ui::{
     Button, ButtonSize, ButtonVariant, PaneHeader, SettingsCard, SettingsRow, Toggle,
 };
-use runner_app::updater::{UpdateState, Updater};
+use runner_app::updater::{UpdateState, Updater, UPDATES_ENABLED};
 
 use crate::app_store::AppStore;
 use crate::surfaces::update_ui::{run_update_action, working_note, UpdateAction};
@@ -53,6 +53,8 @@ impl UpdatesPane {
 struct HeroFacts {
     /// False when this build can't check at all, such as an unbundled macOS build.
     controls_available: bool,
+    /// True when this distribution turns updates off on purpose.
+    turned_off: bool,
     /// False for a local build, which has no release identity to compare against.
     compares_versions: bool,
     skipped: bool,
@@ -143,6 +145,9 @@ fn progress_caption(received: u64, total: u64) -> String {
 }
 
 fn up_to_date_status(facts: &HeroFacts) -> String {
+    if facts.turned_off {
+        return crate::i18n::text("ui.updates_are_turned_off_in_this_build").into();
+    }
     if !facts.controls_available {
         return crate::i18n::text("ui.update_controls_are_available_in_bundled_builds").into();
     }
@@ -384,6 +389,7 @@ impl Render for UpdatesPane {
                 updater.state().clone(),
                 HeroFacts {
                     controls_available: available,
+                    turned_off: !UPDATES_ENABLED && !updater.is_preview(),
                     compares_versions: updater.is_preview()
                         || cfg!(target_os = "macos")
                         || option_env!("RUNNER_BUILD_STAMP").is_some(),
@@ -414,6 +420,11 @@ impl Render for UpdatesPane {
         );
         #[cfg(target_os = "linux")]
         let description = crate::i18n::text("ui.linux_updates_description");
+        let description = if available {
+            description
+        } else {
+            crate::i18n::text("ui.install_a_newer_build_yourself_to_update")
+        };
         div()
             .flex()
             .flex_col()
@@ -473,7 +484,7 @@ impl UpdatesPane {
     fn render_automatic_row(
         &self,
         _checks: bool,
-        _available: bool,
+        available: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let automatically_downloads = self.updater.read(cx).automatically_downloads_updates();
@@ -481,7 +492,7 @@ impl UpdatesPane {
         let toggle_store = self.app_store.clone();
         SettingsRow::new(
             crate::i18n::text("ui.automatically_download_updates"),
-            Toggle::new("updates-auto-download", automatically_downloads).on_change(
+            Toggle::new("updates-auto-download", automatically_downloads).disabled(!available).on_change(
                 move |enabled, _, cx| {
                     toggle_store.update(cx, |store, store_cx| {
                         store.update_settings(
@@ -573,6 +584,22 @@ mod tests {
         assert_eq!(checking.status, "Checking for updates…");
         assert!(checking.buttons[0].busy);
         assert_eq!(checking.buttons[0].label, "Checking…");
+    }
+
+    #[test]
+    fn a_distribution_with_updates_turned_off_says_so_and_disables_the_check() {
+        let content = hero_content(
+            &UpdateState::UpToDate { checking: false },
+            &HeroFacts {
+                turned_off: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            content.status,
+            "Automatic updates are turned off in Runner GT."
+        );
+        assert!(content.buttons[0].disabled);
     }
 
     #[test]

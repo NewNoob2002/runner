@@ -240,7 +240,9 @@ impl NativeRoot {
                         .justify_center()
                         .text_size(px(12. * zoom))
                         .text_color(theme::muted())
-                        .child("Runner"),
+                        .child(runner_core::app_paths::app_display_name(cfg!(
+                            debug_assertions
+                        ))),
                     cx,
                 ),
             )

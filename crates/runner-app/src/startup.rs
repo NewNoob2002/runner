@@ -165,7 +165,7 @@ pub(crate) fn refresh_cached_app_icon() {
 pub(crate) fn install_pre_bootstrap_globals(paths: NativePaths, cx: &mut App) {
     cx.set_app_identity(
         &runner_core::app_paths::app_identifier(cfg!(debug_assertions)),
-        "Runner",
+        runner_core::app_paths::app_display_name(cfg!(debug_assertions)),
     );
     cx.set_global(GlobalNativePaths(paths));
     cx.set_global(WindowLayoutCheckpoint::default());
@@ -771,7 +771,16 @@ pub(crate) fn show_startup_error(message: &str) {
         "startup.failed",
         &[("message", message.to_string())],
     ));
-    unsafe { MessageBoxW(None, &text, &HSTRING::from("Runner"), MB_OK | MB_ICONERROR) };
+    unsafe {
+        MessageBoxW(
+            None,
+            &text,
+            &HSTRING::from(runner_core::app_paths::app_display_name(cfg!(
+                debug_assertions
+            ))),
+            MB_OK | MB_ICONERROR,
+        )
+    };
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -797,7 +806,9 @@ mod tests {
         assert!(bundle_provides_app_icon(
             &app,
             Some(&resources),
-            Some("Runner"),
+            Some(runner_core::app_paths::app_display_name(cfg!(
+                debug_assertions
+            ))),
             None,
         ));
     }
@@ -814,7 +825,9 @@ mod tests {
             &app,
             Some(&resources),
             None,
-            Some("Runner"),
+            Some(runner_core::app_paths::app_display_name(cfg!(
+                debug_assertions
+            ))),
         ));
     }
 
@@ -850,7 +863,9 @@ mod tests {
             &wrapper,
             Some(&resources),
             None,
-            Some("Runner"),
+            Some(runner_core::app_paths::app_display_name(cfg!(
+                debug_assertions
+            ))),
         ));
     }
 }

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 const RESIZE_BORDER: f32 = 6.;
 const CORNER_RADIUS: f32 = 8.;
-pub(crate) const DESKTOP_APP_ID: &str = "runner";
+pub(crate) const DESKTOP_APP_ID: &str = "runner-gt";
 
 #[cfg(test)]
 thread_local! {
@@ -1033,14 +1033,14 @@ mod tests {
 
     #[test]
     fn desktop_entry_matches_window_identity() {
-        let path = "packaging/linux/runner.desktop";
+        let path = "packaging/linux/runner-gt.desktop";
         assert_eq!(
             std::path::Path::new(path)
                 .file_stem()
                 .and_then(|stem| stem.to_str()),
             Some(DESKTOP_APP_ID)
         );
-        let desktop = include_str!("../../../../packaging/linux/runner.desktop");
+        let desktop = include_str!("../../../../packaging/linux/runner-gt.desktop");
         assert_eq!(
             desktop
                 .lines()

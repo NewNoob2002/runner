@@ -2085,7 +2085,7 @@ fn command_status_ignores_runner_sidecar_and_shim_before_the_owned_link() {
     let shim = shim_dir.join("runner");
     let home = temp.path().join("home");
     let local_bin = home.join(".local/bin");
-    let link = local_bin.join("runner");
+    let link = local_bin.join(runner_core::command_install::runner_command_name(false));
     for executable in [&sidecar, &shim] {
         std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::write(executable, "runner").unwrap();
@@ -2104,7 +2104,7 @@ fn command_status_ignores_runner_sidecar_and_shim_before_the_owned_link() {
     assert_eq!(installed["state"], "installed");
 
     let foreign_dir = temp.path().join("foreign-bin");
-    let foreign = foreign_dir.join("runner");
+    let foreign = foreign_dir.join(runner_core::command_install::runner_command_name(false));
     std::fs::create_dir_all(&foreign_dir).unwrap();
     std::fs::write(&foreign, "foreign").unwrap();
     std::fs::set_permissions(&foreign, std::fs::Permissions::from_mode(0o755)).unwrap();

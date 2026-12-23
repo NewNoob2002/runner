@@ -482,10 +482,10 @@ mod tests {
         let catalog = skill_catalog(Runtime::Cursor, home.path(), None).unwrap();
         assert_eq!(Runtime::Cursor.managed_skill_root(), Some(".agents/skills"));
         assert_eq!(catalog.entries.len(), 1);
-        assert_eq!(catalog.entries[0].name, "runner");
+        assert_eq!(catalog.entries[0].name, "runner-gt");
         assert_eq!(
             catalog.entries[0].path,
-            home.path().join(".agents/skills/runner")
+            home.path().join(".agents/skills/runner-gt")
         );
         assert!(!home.path().join(".cursor/skills").exists());
     }

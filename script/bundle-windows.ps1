@@ -41,9 +41,9 @@ try {
     $shortSha = $Sha.Substring(0, 7)
     $shortVersion = if ($Channel -eq 'production') { "$baseVersion.$Stamp" } else { "$Channel.$shortSha.$Stamp" }
     $updatesUrl = if ($Channel -eq 'production') {
-        'https://github.com/yicheng47/runner/releases/latest'
+        'https://github.com/NewNoob2002/runner/releases/latest'
     } else {
-        "https://github.com/yicheng47/runner/releases/tag/$Channel"
+        "https://github.com/NewNoob2002/runner/releases/tag/$Channel"
     }
     $env:RUNNER_BUILD_STAMP = $Stamp
     $env:RUNNER_BUILD_SHA = $Sha
@@ -82,11 +82,11 @@ try {
         }
         $signing = @('/DSign', ('/Sauthenticode=$q{0}$q sign /sha1 {1} /fd sha256 /tr {2} /td sha256 $f' -f $signtool, $SigningThumbprint, $timestampUrl))
     }
-    & $compiler /Qp @signing "/DAppVersion=$shortVersion" "/DBaseVersion=$baseVersion" "/DUpdatesUrl=$updatesUrl" "/DSourceDir=$release" "/DOutputDir=$release" (Join-Path $PSScriptRoot 'windows/runner.iss')
+    & $compiler /Qp @signing "/DAppVersion=$shortVersion" "/DBaseVersion=$baseVersion" "/DUpdatesUrl=$updatesUrl" "/DSetupName=Runner-GT-Setup" "/DSourceDir=$release" "/DOutputDir=$release" (Join-Path $PSScriptRoot 'windows/runner.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Windows installer compilation failed' }
 
     $label = if ($SigningThumbprint) { 'Signed' } else { 'Unsigned' }
-    Write-Host "$label installer: $(Join-Path $release "Runner-Setup-$shortVersion-x64.exe")"
+    Write-Host "$label installer: $(Join-Path $release "Runner-GT-Setup-$shortVersion-x64.exe")"
 } finally {
     $env:RUNNER_BUILD_STAMP = $previousStamp
     $env:RUNNER_BUILD_SHA = $previousSha

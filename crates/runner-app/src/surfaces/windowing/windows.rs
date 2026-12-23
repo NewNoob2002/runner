@@ -445,7 +445,9 @@ pub(crate) fn open_runner_window(
             }),
             #[cfg(any(windows, target_os = "linux"))]
             titlebar: Some(TitlebarOptions {
-                title: Some("Runner".into()),
+                title: Some(
+                    runner_core::app_paths::app_display_name(cfg!(debug_assertions)).into(),
+                ),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),

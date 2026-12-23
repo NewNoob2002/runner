@@ -2,7 +2,10 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-const APP_IDENTIFIER: &str = "com.wycstudios.runner";
+// Release builds of this fork install beside the official Runner. Development builds
+// keep upstream's development namespace, which never ships.
+const APP_IDENTIFIER: &str = "com.newnoob.runner-gt";
+const DEV_APP_IDENTIFIER: &str = "com.wycstudios.runner-dev";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IpcEndpoint(pub PathBuf);
@@ -19,9 +22,17 @@ pub fn home_dir() -> Option<PathBuf> {
 
 pub fn app_identifier(debug: bool) -> String {
     if debug {
-        format!("{APP_IDENTIFIER}-dev")
+        DEV_APP_IDENTIFIER.to_string()
     } else {
         APP_IDENTIFIER.to_string()
+    }
+}
+
+pub const fn app_display_name(debug: bool) -> &'static str {
+    if debug {
+        "Runner"
+    } else {
+        "Runner GT"
     }
 }
 
@@ -97,7 +108,7 @@ pub fn daemon_endpoint(app_data_dir: &Path, debug: bool) -> IpcEndpoint {
         IpcEndpoint(PathBuf::from(if debug {
             r"\\.\pipe\com.wycstudios.runnerd-dev"
         } else {
-            r"\\.\pipe\com.wycstudios.runnerd"
+            r"\\.\pipe\com.newnoob.runnerd-gt"
         }))
     }
 }
@@ -819,10 +830,10 @@ mod tests {
         let debug = mcp_endpoint(&app_data_dir_for_home(home, true), true);
         assert_ne!(release, debug);
         #[cfg(unix)]
-        assert!(release.0.ends_with("com.wycstudios.runner/mcp.sock"));
+        assert!(release.0.ends_with("com.newnoob.runner-gt/mcp.sock"));
         #[cfg(windows)]
         {
-            assert_eq!(release.to_string(), r"\\.\pipe\com.wycstudios.runner");
+            assert_eq!(release.to_string(), r"\\.\pipe\com.newnoob.runner-gt");
             assert_eq!(debug.to_string(), r"\\.\pipe\com.wycstudios.runner-dev");
         }
     }
