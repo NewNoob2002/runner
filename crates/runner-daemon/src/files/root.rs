@@ -87,14 +87,35 @@ fn describe(
     cwd: Option<&Path>,
     forgotten_saved: Option<&Path>,
 ) -> FilesRoot {
+    // `git.worktrees` already normalizes each worktree path once; probe each
+    // worktree's directory liveness once here so `containing` and
+    // `own_checkout_top` never re-open or re-canonicalize the list (#1632).
     let worktrees = git
         .filter(|_| checkout_top(dir).is_some())
         .and_then(|git| git.worktrees(dir).ok());
     let removed_checkout =
         forgotten_saved.map(|saved| removed_checkout_name(saved, worktrees.as_deref()));
-    let checkout = worktrees.and_then(|worktrees| containing(worktrees, dir));
+    let live_worktrees: Vec<bool> = worktrees
+        .as_deref()
+        .map(|wts| {
+            wts.iter()
+                .map(|wt| runner_core::app_paths::is_existing_dir(&wt.path))
+                .collect()
+        })
+        .unwrap_or_default();
+    let checkout = worktrees.and_then(|worktrees| containing(worktrees, &live_worktrees, dir));
     let own_checkout_top = cwd.and_then(|own_dir| {
-        own_checkout_top(checkout.as_ref().map(|g| g.worktrees.as_slice()), own_dir)
+        if own_dir == dir {
+            checkout
+                .as_ref()
+                .map(|g| g.top.clone())
+                .or_else(|| checkout_top(own_dir).map(|(top, _)| top))
+        } else {
+            checkout
+                .as_ref()
+                .and_then(|g| containing_top_with_live(&g.worktrees, &live_worktrees, own_dir))
+                .or_else(|| checkout_top(own_dir).map(|(top, _)| top))
+        }
     });
     let path = match (&checkout, source) {
         (Some(checkout), FilesRootSource::Own) => checkout.top.clone(),
@@ -116,13 +137,20 @@ fn describe(
 }
 
 fn removed_checkout_name(saved: &Path, worktrees: Option<&[WorktreeEntry]>) -> String {
-    if let Some(worktrees) = worktrees
-        && let Some(branch) = worktrees
+    if let Some(worktrees) = worktrees {
+        let normalized_saved = runner_core::app_paths::normalize_checkout_path(saved);
+        if let Some(branch) = worktrees
             .iter()
-            .find(|entry| runner_core::app_paths::same_checkout_path(&entry.path, saved))
+            .find(|entry| {
+                runner_core::app_paths::same_normalized_checkout_path(
+                    &entry.path,
+                    &normalized_saved,
+                )
+            })
             .and_then(|entry| entry.branch.clone())
-    {
-        return branch;
+        {
+            return branch;
+        }
     }
     saved
         .file_name()
@@ -141,38 +169,63 @@ fn containing_top(worktrees: &[WorktreeEntry], dir: &Path) -> Option<PathBuf> {
             if !runner_core::app_paths::is_existing_dir(&worktree.path) {
                 return None;
             }
-            let top = runner_core::app_paths::normalize_checkout_path(&worktree.path);
-            runner_core::app_paths::normalized_checkout_starts_with(&dir, &top)
-                .then(|| (top.components().count(), top))
+            runner_core::app_paths::normalized_checkout_starts_with(&dir, &worktree.path)
+                .then(|| (worktree.path.components().count(), worktree.path.clone()))
+        })
+        .max_by_key(|(depth, _)| *depth)
+        .map(|(_, top)| top)
+}
+
+fn containing_top_with_live(
+    worktrees: &[WorktreeEntry],
+    live: &[bool],
+    dir: &Path,
+) -> Option<PathBuf> {
+    if !runner_core::app_paths::is_existing_dir(dir) {
+        return None;
+    }
+    let dir = runner_core::app_paths::normalize_checkout_path(dir);
+    worktrees
+        .iter()
+        .zip(live)
+        .filter_map(|(worktree, &is_live)| {
+            is_live
+                .then(|| {
+                    runner_core::app_paths::normalized_checkout_starts_with(&dir, &worktree.path)
+                        .then(|| (worktree.path.components().count(), worktree.path.clone()))
+                })
+                .flatten()
         })
         .max_by_key(|(depth, _)| *depth)
         .map(|(_, top)| top)
 }
 
 /// The worktree whose folder holds `dir` most closely.
-fn containing(worktrees: Vec<WorktreeEntry>, dir: &Path) -> Option<GitCheckout> {
+fn containing(worktrees: Vec<WorktreeEntry>, live: &[bool], dir: &Path) -> Option<GitCheckout> {
     if !runner_core::app_paths::is_existing_dir(dir) {
         return None;
     }
     let dir = runner_core::app_paths::normalize_checkout_path(dir);
     let (_, chosen_top, chosen) = worktrees
         .iter()
-        .filter_map(|worktree| {
-            if !runner_core::app_paths::is_existing_dir(&worktree.path) {
+        .zip(live)
+        .filter_map(|(worktree, &is_live)| {
+            if !is_live {
                 return None;
             }
-            let top = runner_core::app_paths::normalize_checkout_path(&worktree.path);
-            runner_core::app_paths::normalized_checkout_starts_with(&dir, &top).then(|| {
-                (
-                    top.components().count(),
-                    top,
+            runner_core::app_paths::normalized_checkout_starts_with(&dir, &worktree.path).then(
+                || {
                     (
-                        worktree.kind,
-                        worktree.branch.clone(),
-                        worktree.commit.clone(),
-                    ),
-                )
-            })
+                        worktree.path.components().count(),
+                        worktree.path.clone(),
+                        (
+                            worktree.kind,
+                            worktree.branch.clone(),
+                            worktree.commit.clone(),
+                        ),
+                    )
+                },
+            )
         })
         .max_by_key(|(depth, _, _)| *depth)?;
     Some(GitCheckout {
@@ -374,6 +427,64 @@ mod tests {
         assert_eq!(
             resolve(Some(&fixture.git), None, Some(&gone)).outcome,
             FilesRootOutcome::Missing { path: gone }
+        );
+    }
+
+    #[test]
+    fn describe_normalizes_and_checks_each_worktree_once_1632() {
+        let fixture = repo();
+        for i in 0..4 {
+            let wt = format!(".worktrees/wt-{i}");
+            let branch = format!("feat/wt-{i}");
+            git(
+                fixture.path(),
+                &["worktree", "add", "-q", &wt, "-b", &branch],
+            );
+        }
+        let target = fixture.path().join(".worktrees/wt-2");
+        let worktree_count = 5usize; // main + 4 linked
+
+        // Own checkout: `git.worktrees` normalizes each worktree once and `describe`
+        // checks `is_existing_dir` once per worktree without re-normalizing or re-scanning.
+        let (own_resolved, own_counts) =
+            runner_core::app_paths::test_hooks::count_fs_syscalls(|| {
+                resolve(Some(&fixture.git), None, Some(&target))
+            });
+        let own_root = root(own_resolved);
+        assert!(same(&own_root.path, &target));
+        assert!(same(own_root.own_checkout_top.as_deref().unwrap(), &target));
+        assert_eq!(
+            own_counts.normalize_checkout_path,
+            worktree_count + 2,
+            "expected 1 normalize per worktree + checkout_top + dir, got {own_counts:?}"
+        );
+        assert_eq!(
+            own_counts.check_existing_dir,
+            worktree_count + 2,
+            "expected 1 dir check per worktree + resolve(cwd) + containing(dir), got {own_counts:?}"
+        );
+
+        // Saved root distinct from `own`: reuses the same live mask and normalized paths.
+        let saved = fixture.path().join(".worktrees/wt-0");
+        let (saved_resolved, saved_counts) =
+            runner_core::app_paths::test_hooks::count_fs_syscalls(|| {
+                resolve(Some(&fixture.git), Some(&saved), Some(&target))
+            });
+        let saved_root = root(saved_resolved);
+        assert!(same(&saved_root.path, &saved));
+        assert!(same(
+            saved_root.own_checkout_top.as_deref().unwrap(),
+            &target
+        ));
+        assert_eq!(
+            saved_counts.normalize_checkout_path,
+            worktree_count + 3,
+            "expected 1 normalize per worktree + checkout_top + saved + own, got {saved_counts:?}"
+        );
+        assert_eq!(
+            saved_counts.check_existing_dir,
+            worktree_count + 3,
+            "expected 1 dir check per worktree + resolve(saved) + containing(saved) + containing_top(own), got {saved_counts:?}"
         );
     }
 }

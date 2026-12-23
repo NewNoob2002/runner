@@ -1639,3 +1639,149 @@ fn unwatch_and_client_gone_on_native_roots_perform_zero_fs_syscalls() {
     });
     assert!(core.files.watched_roots().is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn git_lookup_caches_executable_and_handles_path_changes_and_late_install_1632() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let make_fake_git = |dir: &Path| {
+        let exe = dir.join("git");
+        std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    };
+
+    let mut env = LoginShellEnv {
+        path: Some(dir_a.path().display().to_string()),
+        ..Default::default()
+    };
+    env.vars.insert(
+        crate::runtime_status::TEST_ISOLATE_PATH_ENV.into(),
+        "1".into(),
+    );
+    let shared_env = Arc::new(RwLock::new(env));
+    let files = FilesService::new(shared_env.clone(), EventChannel::new());
+
+    // 1. Missing git is not cached: installing git into the same PATH dir is seen immediately.
+    assert!(files.git().is_none());
+    assert_eq!(files.git_find_scans(), 1);
+    assert!(files.git().is_none());
+    assert_eq!(files.git_find_scans(), 2);
+
+    let exe_a = make_fake_git(dir_a.path());
+    let first = files.git().expect("late-installed git found on same PATH");
+    assert_eq!(first.host_executable(), Some(exe_a.as_path()));
+    assert_eq!(files.git_find_scans(), 3);
+
+    // 2. Repeated lookups with the same PATH hit the cache without re-scanning PATH.
+    for _ in 0..5 {
+        let hit = files.git().expect("cached git hit");
+        assert_eq!(hit.host_executable(), Some(exe_a.as_path()));
+    }
+    assert_eq!(files.git_find_scans(), 3);
+
+    // 3. Changing PATH invalidates the cache and resolves the new git executable.
+    let exe_b = make_fake_git(dir_b.path());
+    shared_env.write().unwrap().path = Some(format!(
+        "{}:{}",
+        dir_b.path().display(),
+        dir_a.path().display()
+    ));
+    let moved = files.git().expect("updated PATH resolves new git");
+    assert_eq!(moved.host_executable(), Some(exe_b.as_path()));
+    assert_eq!(files.git_find_scans(), 4);
+    assert_eq!(
+        files
+            .git()
+            .and_then(|g| g.host_executable().map(Path::to_path_buf)),
+        Some(exe_b.clone())
+    );
+    assert_eq!(files.git_find_scans(), 4);
+
+    // 4. Removing the cached binary invalidates the cache and falls back to the next PATH entry.
+    std::fs::remove_file(&exe_b).unwrap();
+    let fallback = files.git().expect("fallback to remaining PATH entry");
+    assert_eq!(fallback.host_executable(), Some(exe_a.as_path()));
+    assert_eq!(files.git_find_scans(), 5);
+}
+
+#[test]
+fn files_index_skips_per_file_stats_on_clean_tree_while_preserving_edge_cases_1632() {
+    let fixture = repo();
+    let path = fixture.path();
+    for i in 0..30 {
+        std::fs::write(path.join(format!("tracked_{i:02}.txt")), format!("v{i}\n")).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("a.txt", path.join("tracked_link")).unwrap();
+        std::os::unix::fs::symlink("nowhere", path.join("dangling_link")).unwrap();
+    }
+    git(path, &["add", "-A"]);
+    git(path, &["commit", "-q", "-m", "add tracked files"]);
+
+    // Add a submodule gitlink, nested repo, deleted tracked file, and untracked file.
+    std::fs::create_dir_all(path.join("vendor")).unwrap();
+    git(&path.join("vendor"), &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(path.join("submod")).unwrap();
+    let gitlink = format!("160000,{},submod", "a".repeat(40));
+    git(path, &["update-index", "--add", "--cacheinfo", &gitlink]);
+    std::fs::remove_file(path.join("old.txt")).unwrap();
+    std::fs::write(path.join("untracked.txt"), "u\n").unwrap();
+
+    let ((paths, truncated), clean_stats) = fixture
+        .git
+        .files_counting_stats(path, &mut IndexBudget::default())
+        .unwrap();
+    assert_eq!(
+        clean_stats, 0,
+        "clean tracked, untracked, deleted, submodule, and nested repo entries should need 0 per-file stats"
+    );
+    assert!(!truncated);
+    assert!(paths.contains(&"tracked_00.txt".to_owned()));
+    assert!(paths.contains(&"tracked_29.txt".to_owned()));
+    assert!(paths.contains(&"untracked.txt".to_owned()));
+    assert!(!paths.contains(&"old.txt".to_owned()));
+    assert!(!paths.contains(&"submod".to_owned()));
+    assert!(!paths.contains(&"vendor".to_owned()));
+    #[cfg(unix)]
+    {
+        assert!(paths.contains(&"tracked_link".to_owned()));
+        assert!(paths.contains(&"dangling_link".to_owned()));
+    }
+
+    // Tracked file replaced by a directory, assume-unchanged file replaced by a directory,
+    // and skip-worktree file deleted on disk must still be excluded while only stat'ing
+    // those non-clean entries (not the 30 clean tracked files).
+    std::fs::remove_file(path.join("tracked_01.txt")).unwrap();
+    std::fs::create_dir_all(path.join("tracked_01.txt")).unwrap();
+    std::fs::write(path.join("tracked_01.txt/child.txt"), "c\n").unwrap();
+
+    git(
+        path,
+        &["update-index", "--assume-unchanged", "tracked_02.txt"],
+    );
+    std::fs::remove_file(path.join("tracked_02.txt")).unwrap();
+    std::fs::create_dir_all(path.join("tracked_02.txt")).unwrap();
+
+    git(path, &["update-index", "--skip-worktree", "tracked_03.txt"]);
+    std::fs::remove_file(path.join("tracked_03.txt")).unwrap();
+
+    let ((paths2, truncated2), edge_stats) = fixture
+        .git
+        .files_counting_stats(path, &mut IndexBudget::default())
+        .unwrap();
+    assert!(!truncated2);
+    assert_eq!(
+        edge_stats, 3,
+        "only modified/assume-unchanged/skip-worktree entries should fall back to symlink_metadata"
+    );
+    assert!(!paths2.contains(&"tracked_01.txt".to_owned()));
+    assert!(paths2.contains(&"tracked_01.txt/child.txt".to_owned()));
+    assert!(!paths2.contains(&"tracked_02.txt".to_owned()));
+    assert!(!paths2.contains(&"tracked_03.txt".to_owned()));
+    assert!(paths2.contains(&"tracked_04.txt".to_owned()));
+}

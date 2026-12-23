@@ -140,11 +140,27 @@ pub fn checkout_top(dir: &Path) -> Option<(PathBuf, String)> {
 impl Git {
     pub fn find(path_env: String) -> Option<Self> {
         let exe = runner_core::protocol::runtime_paths::find_executable("git", &path_env)?;
-        Some(Self {
+        Some(Self::from_executable(exe, path_env, Default::default()))
+    }
+
+    pub(crate) fn from_executable(
+        exe: PathBuf,
+        path_env: String,
+        worktree_list_without_z: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
             backend: GitBackend::Host { exe, path_env },
             timeout: GIT_COMMAND_DEADLINE,
-            worktree_list_without_z: Default::default(),
-        })
+            worktree_list_without_z,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host_executable(&self) -> Option<&Path> {
+        match &self.backend {
+            GitBackend::Host { exe, .. } => Some(exe.as_path()),
+            GitBackend::Wsl { .. } => None,
+        }
     }
 
     pub(crate) fn for_wsl(
@@ -394,12 +410,36 @@ impl Git {
     /// Tracked files since deleted, submodules and nested repositories are
     /// not files on disk, so they are left out.
     pub fn files(&self, dir: &Path, budget: &mut IndexBudget) -> Result<(Vec<String>, bool)> {
+        let (result, _) = self.files_inner(dir, budget)?;
+        Ok(result)
+    }
+
+    #[cfg(test)]
+    pub(super) fn files_counting_stats(
+        &self,
+        dir: &Path,
+        budget: &mut IndexBudget,
+    ) -> Result<((Vec<String>, bool), usize)> {
+        self.files_inner(dir, budget)
+    }
+
+    fn files_inner(
+        &self,
+        dir: &Path,
+        budget: &mut IndexBudget,
+    ) -> Result<((Vec<String>, bool), usize)> {
         let mut command = self.command(dir);
         command
             .args([
+                "-c",
+                "core.ignorestat=false",
                 "ls-files",
                 "-z",
+                "-v",
+                "-s",
                 "--cached",
+                "--deleted",
+                "--modified",
                 "--others",
                 "--exclude-standard",
             ])
@@ -409,32 +449,116 @@ impl Git {
         #[cfg(test)]
         record_git_command(&command, None);
         let streamed = run_streaming_with_timeout(command, self.timeout, None, move |stdout| {
-            // One more than the budget, so that a record too long to fit ends the
-            // read rather than filling memory.
-            let mut reader = BufReader::new(stdout.take(moved_budget.bytes() as u64 + 1));
+            // `-v -s` prefixes each tracked entry with tag/mode/oid/stage metadata,
+            // and modified/deleted entries emit adjacent records for the same path.
+            // Allow bounded stream overhead while enforcing `moved_budget` on paths.
+            let stream_limit = (moved_budget.bytes() as u64)
+                .saturating_mul(4)
+                .saturating_add(256);
+            let mut reader = BufReader::new(stdout.take(stream_limit));
             let mut files = Vec::new();
             let mut record = Vec::new();
+            let mut pending: Option<PendingLsFile> = None;
+            let mut stat_count = 0usize;
             let mut truncated = false;
             loop {
                 record.clear();
                 if reader.read_until(0, &mut record)? == 0 {
                     break;
                 }
-                if record.pop() != Some(0) || !moved_budget.take(&record) {
+                if record.pop() != Some(0) {
                     truncated = true;
                     break;
                 }
-                if let Some(path) = file_on_disk(&dir_owned, &record) {
-                    files.push(path);
+                if let Some(untracked) = record.strip_prefix(b"? ") {
+                    if !flush_pending_ls_file(
+                        &mut pending,
+                        &dir_owned,
+                        &mut files,
+                        &mut moved_budget,
+                        &mut stat_count,
+                    ) {
+                        truncated = true;
+                        break;
+                    }
+                    if !moved_budget.take(untracked) {
+                        truncated = true;
+                        break;
+                    }
+                    if let Ok(path) = std::str::from_utf8(untracked)
+                        && !path.is_empty()
+                        && !path.ends_with('/')
+                    {
+                        files.push(path.to_owned());
+                    }
+                    continue;
+                }
+                if let Some((tag, mode, path_bytes)) = parse_ls_files_cached_record(&record) {
+                    let is_non_gitlink = mode != b"160000";
+                    let is_deleted = matches!(tag, b'R' | b'r');
+                    let is_unmerged = matches!(tag, b'M' | b'm');
+                    let needs_stat = !matches!(tag, b'H' | b'R' | b'r');
+                    if let Some(current) = pending.as_mut()
+                        && current.path.as_slice() == path_bytes
+                    {
+                        current.has_non_gitlink |= is_non_gitlink;
+                        current.deleted |= is_deleted;
+                        current.unmerged |= is_unmerged;
+                        current.needs_stat |= needs_stat;
+                    } else {
+                        if !flush_pending_ls_file(
+                            &mut pending,
+                            &dir_owned,
+                            &mut files,
+                            &mut moved_budget,
+                            &mut stat_count,
+                        ) {
+                            truncated = true;
+                            break;
+                        }
+                        pending = Some(PendingLsFile {
+                            path: path_bytes.to_vec(),
+                            has_non_gitlink: is_non_gitlink,
+                            deleted: is_deleted,
+                            unmerged: is_unmerged,
+                            needs_stat,
+                        });
+                    }
+                    continue;
+                }
+                if !flush_pending_ls_file(
+                    &mut pending,
+                    &dir_owned,
+                    &mut files,
+                    &mut moved_budget,
+                    &mut stat_count,
+                ) {
+                    truncated = true;
+                    break;
+                }
+                if !moved_budget.take(&record) {
+                    truncated = true;
+                    break;
                 }
             }
-            Ok(((files, moved_budget), truncated))
+            if !truncated
+                && !flush_pending_ls_file(
+                    &mut pending,
+                    &dir_owned,
+                    &mut files,
+                    &mut moved_budget,
+                    &mut stat_count,
+                )
+            {
+                truncated = true;
+            }
+            Ok(((files, moved_budget, stat_count), truncated))
         })
         .map_err(|error| match error {
             BoundedCommandError::Timeout => self.timeout_error(dir, "ls-files"),
             other => Error::msg(format!("run git: {other}")),
         })?;
-        let (mut files, returned_budget) = streamed.value;
+        let (mut files, returned_budget, stat_count) = streamed.value;
         *budget = returned_budget;
         let truncated = streamed.stopped_early;
         if !truncated && !streamed.status.success() {
@@ -442,7 +566,7 @@ impl Git {
         }
         files.sort_unstable();
         files.dedup();
-        Ok((files, truncated))
+        Ok(((files, truncated), stat_count))
     }
 
     /// One run, except on a git before 2.36, which lacks `-z`: there the
@@ -625,6 +749,60 @@ pub(crate) fn parse_rev_parse_output(
         common_dir: common_dir_path,
         prefix: prefix.to_owned(),
     })
+}
+
+struct PendingLsFile {
+    path: Vec<u8>,
+    has_non_gitlink: bool,
+    deleted: bool,
+    unmerged: bool,
+    needs_stat: bool,
+}
+
+fn parse_ls_files_cached_record(record: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let tab = record.iter().position(|&b| b == b'\t')?;
+    let meta = &record[..tab];
+    if meta.len() < 4 || meta[1] != b' ' {
+        return None;
+    }
+    let tag = meta[0];
+    let rest = &meta[2..];
+    let mode_end = rest.iter().position(|&b| b == b' ')?;
+    let mode = &rest[..mode_end];
+    if mode.is_empty() {
+        return None;
+    }
+    Some((tag, mode, &record[tab + 1..]))
+}
+
+fn flush_pending_ls_file(
+    pending: &mut Option<PendingLsFile>,
+    dir: &Path,
+    files: &mut Vec<String>,
+    budget: &mut IndexBudget,
+    stat_count: &mut usize,
+) -> bool {
+    let Some(entry) = pending.take() else {
+        return true;
+    };
+    if !budget.take(&entry.path) {
+        return false;
+    }
+    if !entry.has_non_gitlink || (entry.deleted && !entry.unmerged) {
+        return true;
+    }
+    if entry.needs_stat || entry.unmerged {
+        *stat_count += 1;
+        if let Some(path) = file_on_disk(dir, &entry.path) {
+            files.push(path);
+        }
+    } else if let Ok(path) = std::str::from_utf8(&entry.path)
+        && !path.is_empty()
+        && !path.ends_with('/')
+    {
+        files.push(path.to_owned());
+    }
+    true
 }
 
 /// A record of `git ls-files` as a path, if it names a file that is there.

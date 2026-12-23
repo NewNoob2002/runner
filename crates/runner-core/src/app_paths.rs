@@ -112,11 +112,25 @@ pub mod test_hooks {
     thread_local! {
         static FORBID_FS_SYSCALLS: Cell<bool> = const { Cell::new(false) };
         static FS_SYSCALL_COUNT: Cell<usize> = const { Cell::new(0) };
+        static NORMALIZE_SYSCALL_COUNT: Cell<usize> = const { Cell::new(0) };
+        static CHECK_DIR_SYSCALL_COUNT: Cell<usize> = const { Cell::new(0) };
         static FORBIDDEN_PREFIXES: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct FsSyscallCounts {
+        pub total: usize,
+        pub normalize_checkout_path: usize,
+        pub check_existing_dir: usize,
     }
 
     pub fn record_fs_syscall(op: &str, path: &Path) {
         FS_SYSCALL_COUNT.with(|count| count.set(count.get() + 1));
+        if op == "normalize_checkout_path" {
+            NORMALIZE_SYSCALL_COUNT.with(|count| count.set(count.get() + 1));
+        } else if op == "check_existing_dir" {
+            CHECK_DIR_SYSCALL_COUNT.with(|count| count.set(count.get() + 1));
+        }
         FORBID_FS_SYSCALLS.with(|forbid| {
             assert!(
                 !forbid.get(),
@@ -139,6 +153,22 @@ pub mod test_hooks {
                 );
             }
         });
+    }
+
+    pub fn count_fs_syscalls<R>(f: impl FnOnce() -> R) -> (R, FsSyscallCounts) {
+        let before = FsSyscallCounts {
+            total: FS_SYSCALL_COUNT.with(Cell::get),
+            normalize_checkout_path: NORMALIZE_SYSCALL_COUNT.with(Cell::get),
+            check_existing_dir: CHECK_DIR_SYSCALL_COUNT.with(Cell::get),
+        };
+        let result = f();
+        let after = FsSyscallCounts {
+            total: FS_SYSCALL_COUNT.with(Cell::get) - before.total,
+            normalize_checkout_path: NORMALIZE_SYSCALL_COUNT.with(Cell::get)
+                - before.normalize_checkout_path,
+            check_existing_dir: CHECK_DIR_SYSCALL_COUNT.with(Cell::get) - before.check_existing_dir,
+        };
+        (result, after)
     }
 
     /// Runs `f` while asserting that the current thread performs zero blocking
