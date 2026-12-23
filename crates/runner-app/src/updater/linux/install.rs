@@ -57,24 +57,24 @@ impl InstallKind {
                 == "runner-linux-package-v1",
             "Not a managed Runner installation"
         );
-        if executable == Path::new("/usr/lib/runner/Runner") {
+        if executable == Path::new("/usr/lib/runner-gt/Runner") {
             trusted_system_executable(executable)?;
             if Command::new("/usr/bin/dpkg-query")
-                .args(["-S", "/usr/lib/runner/Runner"])
+                .args(["-S", "/usr/lib/runner-gt/Runner"])
                 .output()
                 .is_ok_and(|out| {
                     out.status.success()
                         && String::from_utf8_lossy(&out.stdout)
                             .lines()
-                            .any(|line| line == "runner: /usr/lib/runner/Runner")
+                            .any(|line| line == "runner-gt: /usr/lib/runner-gt/Runner")
                 })
             {
                 return Ok(Self::Deb);
             }
-            bail!("Runner is not owned by the runner system package");
+            bail!("Runner is not owned by the runner-gt system package");
         }
         ensure!(
-            package.file_name().is_some_and(|name| name == "runner")
+            package.file_name().is_some_and(|name| name == "runner-gt")
                 && package
                     .parent()
                     .is_some_and(|dir| dir.file_name().is_some_and(|name| name == "lib")),
@@ -91,7 +91,7 @@ impl InstallKind {
 
 fn trusted_system_executable(path: &Path) -> Result<()> {
     ensure!(
-        path == Path::new("/usr/lib/runner/Runner"),
+        path == Path::new("/usr/lib/runner-gt/Runner"),
         "Unexpected system installer path"
     );
     for path in path.ancestors() {
@@ -107,7 +107,7 @@ fn trusted_system_executable(path: &Path) -> Result<()> {
 const NIGHTLY_CHANNELS: [&str; 2] = ["nightly", "preview-nightly"];
 
 pub(super) fn installer_version(name: &str) -> Option<(&str, &str)> {
-    let rest = name.strip_prefix("Runner_")?;
+    let rest = name.strip_prefix("Runner-GT_")?;
     let (label, platform) = rest.rsplit_once("_linux-")?;
     let extension = ["tar.gz", "deb"]
         .into_iter()
@@ -295,7 +295,7 @@ fn pinned_package(path: &Path, signature: &Path, dir: &Path) -> Result<PathBuf> 
     copy_bounded(path, &target, MAX_PACKAGE_BYTES)?;
     let sig = dir.join("signature");
     copy_bounded(signature, &sig, 64 * 1024)?;
-    verify_file(&target, &fs::read_to_string(sig)?, PUBLIC_KEY)?;
+    verify_file(&target, name, &fs::read_to_string(sig)?, PUBLIC_KEY)?;
     Ok(target)
 }
 
@@ -325,7 +325,7 @@ fn unpack_package(path: &Path, destination: &Path) -> Result<()> {
             total <= 2 * MAX_PACKAGE_BYTES,
             "Expanded update is too large"
         );
-        if let Ok(file) = relative.strip_prefix("lib/runner") {
+        if let Ok(file) = relative.strip_prefix("lib/runner-gt") {
             if entry.header().entry_type().is_dir() {
                 continue;
             }
@@ -340,6 +340,7 @@ fn unpack_package(path: &Path, destination: &Path) -> Result<()> {
                                 | "install-layout-v1"
                                 | "install.sh"
                                 | "icon.png"
+                                | "LICENSE.themes"
                                 | "build-platform.txt"
                                 | "release-info.json"
                         )
@@ -429,7 +430,7 @@ fn install_tar(path: &Path, executable: &Path) -> Result<()> {
     let stage = tempfile::Builder::new()
         .prefix(".runner-update-")
         .tempdir_in(package.parent().unwrap())?;
-    let next = stage.path().join("runner");
+    let next = stage.path().join("runner-gt");
     fs::create_dir(&next)?;
     unpack_package(path, &next)?;
     // Both trees are on the same filesystem. A crash cannot expose mixed sidecars.
@@ -457,7 +458,7 @@ fn system_command(kind: InstallKind, package: &Path) -> Result<Command> {
                 Ok(String::from_utf8(out.stdout)?.trim().into())
             };
             ensure!(
-                field("Package")? == "runner"
+                field("Package")? == "runner-gt"
                     && field("Architecture")? == if ARCH == "aarch64" { "arm64" } else { "amd64" },
                 "Unexpected deb package identity"
             );
@@ -686,7 +687,7 @@ mod tests {
 
     #[test]
     fn external_tar_and_deb_replacement_require_restart_without_relaunch() {
-        for layout in ["lib/runner/Runner", "usr/lib/runner/Runner"] {
+        for layout in ["lib/runner-gt/Runner", "usr/lib/runner-gt/Runner"] {
             let root = tempfile::tempdir().unwrap();
             let executable = root.path().join(layout);
             fs::create_dir_all(executable.parent().unwrap()).unwrap();
@@ -760,13 +761,13 @@ mod tests {
     #[test]
     fn selection_preserves_architecture_format_channel_and_semantic_order() {
         let source = release(&[
-            "Runner_0.17.2_linux-arm64.deb",
-            "Runner_0.17.2_linux-arm64.deb.sig",
-            "Runner_0.17.10_linux-arm64.deb",
-            "Runner_0.17.10_linux-arm64.deb.sig",
-            "Runner_99.0.0_linux-x64.deb",
-            "Runner_99.0.0_linux-arm64.tar.gz",
-            "Runner_nightly.aaaaaaa.20261020.1700_linux-arm64.deb",
+            "Runner-GT_0.17.2_linux-arm64.deb",
+            "Runner-GT_0.17.2_linux-arm64.deb.sig",
+            "Runner-GT_0.17.10_linux-arm64.deb",
+            "Runner-GT_0.17.10_linux-arm64.deb.sig",
+            "Runner-GT_99.0.0_linux-x64.deb",
+            "Runner-GT_99.0.0_linux-arm64.tar.gz",
+            "Runner-GT_nightly.aaaaaaa.20261020.1700_linux-arm64.deb",
         ]);
         let candidate = select_update(
             &source,
@@ -778,7 +779,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(candidate.name, "Runner_0.17.10_linux-arm64.deb");
+        assert_eq!(candidate.name, "Runner-GT_0.17.10_linux-arm64.deb");
         assert!(candidate.sig_url.is_some());
         assert!(select_update(
             &source,
@@ -805,11 +806,11 @@ mod tests {
     #[test]
     fn nightly_stamp_order_is_independent_of_sha_and_stable_version() {
         let source = release(&[
-            "Runner_nightly.fffffff.20261020.1500_linux-x64.tar.gz",
-            "Runner_nightly.aaaaaaa.20261020.1700_linux-x64.tar.gz",
-            "Runner_remote-nightly.bbbbbbb.20261020.1800_linux-x64.tar.gz",
-            "Runner_preview-nightly.ccccccc.20261020.1900_linux-x64.tar.gz",
-            "Runner_99.0.0_linux-x64.tar.gz",
+            "Runner-GT_nightly.fffffff.20261020.1500_linux-x64.tar.gz",
+            "Runner-GT_nightly.aaaaaaa.20261020.1700_linux-x64.tar.gz",
+            "Runner-GT_remote-nightly.bbbbbbb.20261020.1800_linux-x64.tar.gz",
+            "Runner-GT_preview-nightly.ccccccc.20261020.1900_linux-x64.tar.gz",
+            "Runner-GT_99.0.0_linux-x64.tar.gz",
         ]);
         let candidate = select_update(
             &source,
@@ -823,7 +824,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             candidate.name,
-            "Runner_nightly.aaaaaaa.20261020.1700_linux-x64.tar.gz"
+            "Runner-GT_nightly.aaaaaaa.20261020.1700_linux-x64.tar.gz"
         );
         assert!(candidate.sig_url.is_none());
         assert!(
@@ -843,7 +844,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             preview.name,
-            "Runner_preview-nightly.ccccccc.20261020.1900_linux-x64.tar.gz"
+            "Runner-GT_preview-nightly.ccccccc.20261020.1900_linux-x64.tar.gz"
         );
         assert_eq!(preview.info.version(), "Preview Nightly (ccccccc)");
         assert!(select_update(
@@ -857,10 +858,11 @@ mod tests {
         .unwrap()
         .is_none());
         for invalid in [
-            "Runner_../../escape_linux-arm64.deb",
-            "Runner_nightly.sha.bad_linux-x64.deb",
-            "Runner_1.0.0_linux-ppc64le.deb",
-            "Runner_1.0.0+bad_linux-arm64.deb",
+            "Runner_99.0.0_linux-arm64.deb",
+            "Runner-GT_../../escape_linux-arm64.deb",
+            "Runner-GT_nightly.sha.bad_linux-x64.deb",
+            "Runner-GT_1.0.0_linux-ppc64le.deb",
+            "Runner-GT_1.0.0+bad_linux-arm64.deb",
         ] {
             assert!(installer_version(invalid).is_none(), "{invalid}");
         }
@@ -931,7 +933,7 @@ mod tests {
         identity: &str,
         machine: u16,
     ) -> PathBuf {
-        let name = format!("Runner_{label}_linux-{PACKAGE_ARCH}");
+        let name = format!("Runner-GT_{label}_linux-{PACKAGE_ARCH}");
         let path = root.join(format!("{name}.tar.gz"));
         let gz = flate2::write::GzEncoder::new(
             File::create(&path).unwrap(),
@@ -946,19 +948,28 @@ mod tests {
             if binary == "runnerd" && bad_sidecar {
                 bytes.push(1);
             }
-            append(&mut builder, &format!("{name}/lib/runner/{binary}"), &bytes);
+            append(
+                &mut builder,
+                &format!("{name}/lib/runner-gt/{binary}"),
+                &bytes,
+            );
         }
         append(
             &mut builder,
-            &format!("{name}/lib/runner/install-layout-v1"),
+            &format!("{name}/lib/runner-gt/install-layout-v1"),
             b"runner-linux-package-v1\n",
         );
         append(
             &mut builder,
-            &format!("{name}/lib/runner/release-info.json"),
+            &format!("{name}/lib/runner-gt/release-info.json"),
             serde_json::json!({"label":identity,"arch":ARCH})
                 .to_string()
                 .as_bytes(),
+        );
+        append(
+            &mut builder,
+            &format!("{name}/lib/runner-gt/LICENSE.themes"),
+            b"notices",
         );
         if link {
             let mut header = tar::Header::new_gnu();
@@ -997,7 +1008,7 @@ mod tests {
             return;
         }
         let root = tempfile::tempdir().unwrap();
-        let package = root.path().join("lib/runner");
+        let package = root.path().join("lib/runner-gt");
         fs::create_dir_all(&package).unwrap();
         fs::write(
             package.join("install-layout-v1"),
@@ -1016,6 +1027,10 @@ mod tests {
         );
         assert_ne!(fs::read(package.join("Runner")).unwrap(), b"old");
         assert_eq!(
+            fs::read(package.join("LICENSE.themes")).unwrap(),
+            b"notices"
+        );
+        assert_eq!(
             fs::read_to_string(root.path().join("user-data")).unwrap(),
             "history"
         );
@@ -1025,7 +1040,7 @@ mod tests {
     #[test]
     fn failed_archive_validation_preserves_the_old_installation() {
         let root = tempfile::tempdir().unwrap();
-        let package = root.path().join("lib/runner");
+        let package = root.path().join("lib/runner-gt");
         fs::create_dir_all(&package).unwrap();
         fs::write(
             package.join("install-layout-v1"),
@@ -1057,12 +1072,12 @@ mod tests {
     #[test]
     fn traversal_and_oversized_archive_headers_are_rejected_before_writing() {
         let root = tempfile::tempdir().unwrap();
-        let name = format!("Runner_99.0.0_linux-{PACKAGE_ARCH}");
+        let name = format!("Runner-GT_99.0.0_linux-{PACKAGE_ARCH}");
         let path = root.path().join(format!("{name}.tar.gz"));
         for (entry, size) in [
             (format!("{name}/../escape"), 0),
             (
-                format!("{name}/lib/runner/Runner"),
+                format!("{name}/lib/runner-gt/Runner"),
                 2 * MAX_PACKAGE_BYTES + 1,
             ),
         ] {
@@ -1105,11 +1120,12 @@ mod tests {
         let arch = if ARCH == "aarch64" { "arm64" } else { "amd64" };
         let path = root
             .path()
-            .join(format!("Runner_99.0.0_linux-{PACKAGE_ARCH}.deb"));
+            .join(format!("Runner-GT_99.0.0_linux-{PACKAGE_ARCH}.deb"));
         for (name, version, valid) in [
-            ("runner", "99.0.0", true),
+            ("runner-gt", "99.0.0", true),
             ("other", "99.0.0", false),
-            ("runner", "98.0.0", false),
+            ("runner", "99.0.0", false),
+            ("runner-gt", "98.0.0", false),
         ] {
             fs::write(tree.join("control"), format!("Package: {name}\nVersion: {version}\nArchitecture: {arch}\nMaintainer: Fixture <fixture@example.com>\nDescription: update test\n")).unwrap();
             let output = Command::new("/usr/bin/dpkg-deb")
@@ -1179,7 +1195,7 @@ mod tests {
             ]);
             let candidate = Candidate {
                 info: UpdateInfo::new("99.0.0"),
-                name: format!("Runner_99.0.0_linux-{PACKAGE_ARCH}.deb"),
+                name: "installer.txt".into(),
                 installer_url: url.clone(),
                 sig_url: Some(format!("{url}/signature")),
                 size: fixture.len() as u64,
@@ -1212,6 +1228,43 @@ mod tests {
     }
 
     #[test]
+    fn mirror_retries_package_and_signature_but_cannot_supply_tampered_bytes() {
+        let fixture = include_bytes!("../../../tests/fixtures/updates/installer.txt");
+        let signature = include_bytes!("../../../tests/fixtures/updates/installer.txt.sig");
+        let key = include_str!("../../../tests/fixtures/updates/public-key");
+        let mut tampered = fixture.to_vec();
+        tampered[0] ^= 1;
+        for (package, signature, valid) in [
+            (&fixture[..], &signature[..], true),
+            (&tampered[..], &signature[..], false),
+            (&[0; 128][..], &signature[..], false),
+            (&fixture[..], &b"bad signature"[..], false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (url, server) = http_fixture(vec![package.to_vec(), signature.to_vec()]);
+            let transfer = Transfer {
+                mirror: Some(UpdateMirror::loopback(&url)),
+                ..Transfer::default()
+            };
+            let candidate = Candidate {
+                info: UpdateInfo::new("99.0.0"),
+                name: "installer.txt".into(),
+                installer_url: "http://127.0.0.1:0/installer.txt".into(),
+                sig_url: Some("http://127.0.0.1:0/installer.txt.sig".into()),
+                size: fixture.len() as u64,
+            };
+            let result = download(&candidate, dir.path(), &transfer, key);
+            if valid {
+                assert_eq!(fs::read(result.unwrap().unwrap()).unwrap(), fixture);
+            } else {
+                assert_eq!(result.unwrap_err().step, UpdateStep::Verify);
+                assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+            }
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
     fn cancellation_removes_partial_and_signature_tampering_is_rejected() {
         let root = tempfile::tempdir().unwrap();
         let fixture = include_bytes!("../../../tests/fixtures/updates/installer.txt");
@@ -1219,15 +1272,15 @@ mod tests {
         let key = include_str!("../../../tests/fixtures/updates/public-key");
         let path = root.path().join("payload");
         fs::write(&path, fixture).unwrap();
-        verify_file(&path, signature, key).unwrap();
+        verify_file(&path, "installer.txt", signature, key).unwrap();
         fs::write(&path, "tampered").unwrap();
-        assert!(verify_file(&path, signature, key).is_err());
+        assert!(verify_file(&path, "installer.txt", signature, key).is_err());
         let transfer = Transfer::default();
         transfer.cancelled.store(true, Ordering::Relaxed);
         assert!(!stream_installer(&mut &fixture[..], &path, &transfer).unwrap());
         let partial = root
             .path()
-            .join(format!("Runner_99.0.0_linux-{PACKAGE_ARCH}.deb.partial"));
+            .join(format!("Runner-GT_99.0.0_linux-{PACKAGE_ARCH}.deb.partial"));
         fs::write(&partial, "partial").unwrap();
         sweep(root.path(), None, None, false).unwrap();
         assert!(!partial.exists());

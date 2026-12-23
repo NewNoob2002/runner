@@ -21,9 +21,21 @@ mod native;
 #[path = "updater/sparkle_flow.rs"]
 mod sparkle_flow;
 
-/// The engines below read upstream's releases and trust upstream's keys, so a check
-/// would replace this fork with the official app.
-pub const UPDATES_ENABLED: bool = false;
+#[cfg(any(windows, target_os = "linux"))]
+mod gt;
+#[cfg(any(windows, target_os = "linux"))]
+pub use gt::UpdateMirror;
+
+pub fn updates_enabled() -> bool {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        gt::trusted_key(gt::PUBLIC_KEY).is_ok()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpdateInfo {
@@ -146,16 +158,16 @@ impl UpdateState {
 fn release_urls(channel: Option<&str>) -> (&'static str, &'static str) {
     match channel {
         Some("production") => (
-            "https://api.github.com/repos/yicheng47/runner/releases/latest",
-            "https://github.com/yicheng47/runner/releases/latest",
+            "https://github.com/NewNoob2002/runner/releases/latest/download/runner-gt.json",
+            "https://github.com/NewNoob2002/runner/releases/latest",
         ),
         Some("preview-nightly") => (
-            "https://api.github.com/repos/yicheng47/runner/releases/tags/preview-nightly",
-            "https://github.com/yicheng47/runner/releases/tag/preview-nightly",
+            "https://github.com/NewNoob2002/runner/releases/download/preview-nightly/runner-gt.json",
+            "https://github.com/NewNoob2002/runner/releases/tag/preview-nightly",
         ),
         _ => (
-            "https://api.github.com/repos/yicheng47/runner/releases/tags/nightly",
-            "https://github.com/yicheng47/runner/releases/tag/nightly",
+            "https://github.com/NewNoob2002/runner/releases/download/nightly/runner-gt.json",
+            "https://github.com/NewNoob2002/runner/releases/tag/nightly",
         ),
     }
 }
@@ -270,19 +282,24 @@ impl Updater {
     }
 
     pub fn is_available(&self) -> bool {
-        self.preview.is_some() || (UPDATES_ENABLED && self.native.is_available())
+        self.preview.is_some() || (updates_enabled() && self.native.is_available())
     }
 
     pub fn start(&self) {
-        if UPDATES_ENABLED && self.preview.is_none() {
+        if updates_enabled() && self.preview.is_none() {
             self.native.start();
         }
     }
 
     pub fn check_for_updates(&self) {
-        if UPDATES_ENABLED && self.preview.is_none() {
+        if updates_enabled() && self.preview.is_none() {
             self.native.check_for_updates();
         }
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn set_update_mirror(&mut self, mirror: Option<UpdateMirror>) {
+        self.native.mirror = mirror;
     }
 
     pub fn is_preview(&self) -> bool {

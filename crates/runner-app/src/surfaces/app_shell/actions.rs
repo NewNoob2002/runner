@@ -168,6 +168,7 @@ impl NativeRoot {
     pub(crate) fn leave_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let return_drawer_shell = self.settings_return_remote_drawer_shell.take();
         self.dismiss_remote_dialog(cx);
+        self.cancel_update_mirror_editor(cx);
         if self.shortcut_recording_active() {
             self.finish_shortcut_recording(window, cx);
         }

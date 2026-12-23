@@ -1162,6 +1162,13 @@ pub struct AppSettings {
     pub automatically_check_for_updates: bool,
     #[cfg(any(windows, target_os = "linux"))]
     pub automatically_download_updates: bool,
+    #[cfg(any(windows, target_os = "linux"))]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_update_mirror",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub update_mirror: Option<runner_app::updater::UpdateMirror>,
     pub skipped_update_version: Option<String>,
     pub default_runtime: String,
     pub disabled_agents: BTreeSet<String>,
@@ -1241,6 +1248,8 @@ impl Default for AppSettings {
             automatically_check_for_updates: true,
             #[cfg(any(windows, target_os = "linux"))]
             automatically_download_updates: true,
+            #[cfg(any(windows, target_os = "linux"))]
+            update_mirror: None,
             skipped_update_version: None,
             default_runtime: String::new(),
             disabled_agents: BTreeSet::new(),
@@ -1258,6 +1267,16 @@ impl Default for AppSettings {
             terminal_ctrl_keys: Default::default(),
         }
     }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn deserialize_update_mirror<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<runner_app::updater::UpdateMirror>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .and_then(runner_app::updater::UpdateMirror::parse))
 }
 
 impl AppSettings {

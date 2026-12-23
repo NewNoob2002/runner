@@ -45,7 +45,7 @@ function Assert-Signed([string]$Path) {
     if (-not $signature.TimeStamperCertificate) { throw "$Path signature is not timestamped" }
 }
 
-function Assert-Installed([string]$Stage, [string]$Version, [string]$UpdatesUrl = 'https://github.com/yicheng47/runner/releases/tag/nightly') {
+function Assert-Installed([string]$Stage, [string]$Version, [string]$UpdatesUrl = 'https://github.com/NewNoob2002/runner/releases/tag/nightly') {
     foreach ($binary in $payload) {
         $expected = (Get-FileHash -LiteralPath (Join-Path $Stage $binary)).Hash
         $actual = (Get-FileHash -LiteralPath (Join-Path $installDir $binary)).Hash
@@ -97,9 +97,9 @@ class Fixture {
         }
     }
     $updatesUrl = if ($revision -eq 2) {
-        'https://github.com/yicheng47/runner/releases/latest'
+        'https://github.com/NewNoob2002/runner/releases/latest'
     } else {
-        'https://github.com/yicheng47/runner/releases/tag/nightly'
+        'https://github.com/NewNoob2002/runner/releases/tag/nightly'
     }
     & $compiler /Q @signing "/DAppId=$appId" "/DAppName=$appName" "/DAppVersion=0.7.5.20260101.000$revision" /DBaseVersion=0.7.5 "/DUpdatesUrl=$updatesUrl" "/DSourceDir=$stage" "/DOutputDir=$testRoot" (Join-Path $PSScriptRoot 'runner.iss')
     if ($LASTEXITCODE -ne 0) { throw 'Installer test compilation failed' }
@@ -127,7 +127,7 @@ if ($SourceDir) {
     }
 }
 Invoke-Setup $second 'upgrade'
-Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/yicheng47/runner/releases/latest'
+Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/NewNoob2002/runner/releases/latest'
 Write-Host 'PASS: fresh install, shortcut, per-user registration, same-version binary replacement, nightly-to-production channel switch'
 if ($signed) {
     foreach ($path in @($second) + @($binaries | ForEach-Object { Join-Path $installDir $_ }) + @($uninstaller)) { Assert-Signed $path }
@@ -193,7 +193,7 @@ public static class InstallerTestWindow {
                 $extra = @("/WAITPID=$($waiter.Id)")
             }
             Invoke-Setup $second "locked-upgrade-$binary" $extra
-            Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/yicheng47/runner/releases/latest'
+            Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/NewNoob2002/runner/releases/latest'
             $oldPath = Join-Path $installDir "$binary.old"
             if ($helper.HasExited -or -not (Test-Path -LiteralPath $oldPath)) { throw "$binary was not kept running from its renamed file" }
             if ((Get-FileHash -LiteralPath $oldPath).Hash -ne (Get-FileHash -LiteralPath "$testRoot/payload-1/$binary").Hash) {
@@ -214,7 +214,7 @@ public static class InstallerTestWindow {
                     -not (Test-Path -LiteralPath "$installDir/$binary.1.old")) {
                     throw 'A running .old blocked a subsequent rename-aside'
                 }
-                Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/yicheng47/runner/releases/latest'
+                Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/NewNoob2002/runner/releases/latest'
             } finally {
                 if (-not $nextHelper.HasExited) { $nextHelper.Kill(); $nextHelper.WaitForExit() }
             }
@@ -252,11 +252,11 @@ public static class InstallerTestWindow {
             Start-Sleep -Milliseconds 50
         }
         if ($confirmation -eq [IntPtr]::Zero) { throw 'Uninstall confirmation did not appear' }
-        Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/yicheng47/runner/releases/latest'
+        Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/NewNoob2002/runner/releases/latest'
         if (Get-ChildItem -LiteralPath $installDir -Filter '*.old') { throw 'Uninstall renamed files before confirmation' }
         [InstallerTestWindow]::SendMessage($confirmation, 0x0111, [IntPtr]7, [IntPtr]::Zero) | Out-Null
         if (-not $uninstallProcess.WaitForExit(5000)) { throw 'Uninstall did not exit after No' }
-        Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/yicheng47/runner/releases/latest'
+        Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/NewNoob2002/runner/releases/latest'
         foreach ($helper in $cancelHelpers) {
             if ($helper.HasExited) { throw 'Canceled uninstall stopped a running helper' }
         }
@@ -309,7 +309,7 @@ public static class InstallerTestWindow {
         Stop-RelaunchedFixture
     }
     Invoke-Setup $second 'after-copy-failure'
-    Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/yicheng47/runner/releases/latest'
+    Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/NewNoob2002/runner/releases/latest'
     Write-Host 'PASS: WAITPID precedes rename, running binaries move aside, numbered old files do not block install/uninstall, canceling uninstall preserves binaries, exited old files are cleaned up, successful and failed-copy installs relaunch'
 }
 
@@ -321,7 +321,7 @@ foreach ($binary in $payload) {
 if ((Get-Content -LiteralPath $retainedFile -Raw).Trim() -ne 'keep across upgrade and uninstall') { throw 'Uninstall removed unowned data' }
 
 Invoke-Setup $second 'reinstall' @("/DIR=`"$installDir`"")
-Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/yicheng47/runner/releases/latest'
+Assert-Installed "$testRoot/payload-2" '0.7.5.20260101.0002' 'https://github.com/NewNoob2002/runner/releases/latest'
 if (-not (Test-Path -LiteralPath $retainedFile)) { throw 'Reinstall removed retained data' }
 Invoke-Setup $uninstaller 'final-uninstall'
 Write-Host 'PASS: uninstall removes binaries/shortcut/entry, retains unowned data, and reinstall succeeds'

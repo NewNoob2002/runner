@@ -5518,3 +5518,129 @@ fn settings_find_shortcut_yields_to_recording_popups_and_overlays() {
     })
     .unwrap();
 }
+
+#[cfg(any(windows, target_os = "linux"))]
+#[gpui::test]
+fn update_mirror_editor_escape_respects_composition_and_clears_on_leave(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::EntityInputHandler as _;
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = crate::app_store::test_lifecycle_store(cx, temp.path());
+    cx.update(|cx| {
+        cx.set_global(GlobalAppStore(store.clone()));
+        cx.set_global(WindowLayoutCheckpoint::default());
+        let updater = cx.new(|cx| Updater::new(false, temp.path().join("updates"), cx));
+        cx.set_global(GlobalUpdater(updater));
+    });
+    let host = cx.add_window(|window, cx| {
+        window.resize(size(px(1440.), px(900.)));
+        let mut root = NativeRoot::new(
+            "update-mirror-escape".into(),
+            temp.path().join("logs"),
+            None,
+            None,
+            store.clone(),
+            window,
+            cx,
+        );
+        root.enter_settings_pane(SettingsPane::Updates, window, cx);
+        root
+    });
+    let mut visual = gpui::VisualTestContext::from_window(host.into(), cx);
+    visual.simulate_resize(size(px(1440.), px(900.)));
+    visual.run_until_parked();
+
+    let edit_bounds = visual.debug_bounds("UPDATE_MIRROR_EDIT").unwrap();
+    visual.simulate_click(edit_bounds.center(), Default::default());
+    visual.run_until_parked();
+
+    host.update(&mut visual, |root, window, cx| {
+        let updates = root.settings_page.updates.as_ref().unwrap();
+        assert!(updates.read(cx).is_editing_mirror());
+        let field = updates.read(cx).mirror_field_for_test().unwrap();
+        field.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "gh", Some(2..2), window, cx);
+        });
+        assert!(updates.read(cx).is_composing(cx));
+    })
+    .unwrap();
+
+    // While IME composition is active, Escape neither closes the editor nor leaves Settings.
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    host.update(&mut visual, |root, window, cx| {
+        assert_eq!(root.route, AppRoute::Settings);
+        let updates = root.settings_page.updates.as_ref().unwrap();
+        assert!(updates.read(cx).is_editing_mirror());
+        let field = updates.read(cx).mirror_field_for_test().unwrap();
+        field.update(cx, |input, cx| {
+            input.replace_text_in_range(None, "https://gh-proxy.org/", window, cx);
+        });
+        assert!(!updates.read(cx).is_composing(cx));
+    })
+    .unwrap();
+
+    // After composition ends, Escape cancels editing without leaving Settings.
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    host.read_with(&visual, |root, cx| {
+        assert_eq!(root.route, AppRoute::Settings);
+        let updates = root.settings_page.updates.as_ref().unwrap();
+        assert!(!updates.read(cx).is_editing_mirror());
+    })
+    .unwrap();
+
+    // Pressing Escape again leaves Settings.
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    host.read_with(&visual, |root, _| {
+        assert_ne!(root.route, AppRoute::Settings);
+    })
+    .unwrap();
+
+    // Leaving Settings directly clears an open mirror editor.
+    host.update(&mut visual, |root, window, cx| {
+        root.enter_settings_pane(SettingsPane::Updates, window, cx);
+    })
+    .unwrap();
+    visual.run_until_parked();
+    let edit_bounds = visual.debug_bounds("UPDATE_MIRROR_EDIT").unwrap();
+    visual.simulate_click(edit_bounds.center(), Default::default());
+    visual.run_until_parked();
+    host.update(&mut visual, |root, window, cx| {
+        assert!(root
+            .settings_page
+            .updates
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .is_editing_mirror());
+        root.leave_settings(window, cx);
+        assert_ne!(root.route, AppRoute::Settings);
+        assert!(!root
+            .settings_page
+            .updates
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .is_editing_mirror());
+    })
+    .unwrap();
+    host.update(&mut visual, |root, window, cx| {
+        root.enter_settings_pane(SettingsPane::Updates, window, cx);
+    })
+    .unwrap();
+    visual.run_until_parked();
+    host.read_with(&visual, |root, cx| {
+        assert!(!root
+            .settings_page
+            .updates
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .is_editing_mirror());
+    })
+    .unwrap();
+}

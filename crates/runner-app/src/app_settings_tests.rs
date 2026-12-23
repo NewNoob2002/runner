@@ -1701,6 +1701,37 @@ fn automatic_downloads_default_on_and_persist_independently_of_checks() {
     assert!(!loaded.automatically_check_for_updates);
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn update_mirror_defaults_to_direct_validates_and_persists() {
+    for json in [
+        r#"{}"#,
+        r#"{"updateMirror":"http://example.org"}"#,
+        r#"{"updateMirror":42}"#,
+    ] {
+        assert!(serde_json::from_str::<AppSettings>(json)
+            .unwrap()
+            .update_mirror
+            .is_none());
+    }
+    let mut settings: AppSettings =
+        serde_json::from_str(r#"{"updateMirror":"https://example.org/gt"}"#).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    settings.save(&path).unwrap();
+    assert_eq!(
+        AppSettings::load(&path)
+            .unwrap()
+            .update_mirror
+            .unwrap()
+            .prefix(),
+        "https://example.org/gt/"
+    );
+    settings.update_mirror = None;
+    settings.save(&path).unwrap();
+    assert!(AppSettings::load(&path).unwrap().update_mirror.is_none());
+}
+
 #[test]
 fn palette_recents_default_empty_normalize_and_round_trip() {
     let old: AppSettings = serde_json::from_str(r#"{"appZoom":1.0}"#).unwrap();

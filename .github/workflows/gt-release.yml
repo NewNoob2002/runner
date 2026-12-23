@@ -1,0 +1,146 @@
+name: Runner GT draft release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: 4
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      stamp: ${{ steps.identity.outputs.stamp }}
+      version: ${{ steps.identity.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - id: identity
+        run: |
+          test "$GITHUB_REPOSITORY" = "NewNoob2002/runner"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected a stable workspace version'; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "stamp=$(date -u +%Y%m%d.%H%M)" >> "$GITHUB_OUTPUT"
+      - name: Check that tag and published release do not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.identity.outputs.version }}
+        run: |
+          tag="gt-v$VERSION"
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+          found=$(jq -r --arg ref "refs/tags/$tag" 'if type == "array" then any(.[]; .ref == $ref) else error("expected array") end' <<<"$refs")
+          test "$found" = "false" || { echo "Tag $tag already exists" >&2; exit 1; }
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          found=$(jq -r --arg tag "$tag" 'if type == "array" and all(.[]; type == "array") then any(.[][]; .tag_name == $tag) else error("expected release pages") end' <<<"$releases")
+          test "$found" = "false" || { echo "Release $tag already exists" >&2; exit 1; }
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Check GT signing secrets against the public key
+        env:
+          GT_SIGNING_PRIVATE_KEY: ${{ secrets.GT_SIGNING_PRIVATE_KEY }}
+          GT_SIGNING_PASSWORD: ${{ secrets.GT_SIGNING_PASSWORD }}
+        run: python3 script/gt-release.py --check
+
+  linux:
+    needs: prepare
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:22.04
+    steps:
+      - run: apt-get update && apt-get install -y ca-certificates git
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: ./script/linux/install-build-deps
+      - run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain 1.100.1 --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+          use-cache: false
+      - run: python3 script/fetch-libghostty-vt-deps.py --output /tmp/zig-deps
+      - env:
+          LIBGHOSTTY_VT_ZIG_SYSTEM_DIR: /tmp/zig-deps
+          RUNNER_BUILD_STAMP: ${{ needs.prepare.outputs.stamp }}
+          RUNNER_BUILD_SHA: ${{ github.sha }}
+        run: ./script/bundle-linux --channel production --arch ${{ matrix.arch }}
+      - run: python3 script/linux/test-packaging.py --packages target/linux-packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gt-linux-${{ matrix.arch }}
+          path: target/linux-packages/Runner-GT_*
+          if-no-files-found: error
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.0
+          use-cache: false
+      - run: python script/fetch-libghostty-vt-deps.py --output "${{ runner.temp }}\zig-deps"
+      - env:
+          LIBGHOSTTY_VT_ZIG_SYSTEM_DIR: ${{ runner.temp }}\zig-deps
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+          RUNNER_BUILD_STAMP: ${{ needs.prepare.outputs.stamp }}
+          RUNNER_BUILD_SHA: ${{ github.sha }}
+        run: ./script/bundle-windows.ps1 -Channel production -Jobs 4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gt-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/Runner-GT-Setup-*-x64.exe
+          if-no-files-found: error
+
+  draft:
+    needs: [prepare, linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      STAMP: ${{ needs.prepare.outputs.stamp }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check that tag, release, and draft do not exist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="gt-v$VERSION"
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+          found=$(jq -r --arg ref "refs/tags/$tag" 'if type == "array" then any(.[]; .ref == $ref) else error("expected array") end' <<<"$refs")
+          test "$found" = "false" || { echo "Tag $tag already exists" >&2; exit 1; }
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          found=$(jq -r --arg tag "$tag" 'if type == "array" and all(.[]; type == "array") then any(.[][]; .tag_name == $tag) else error("expected release pages") end' <<<"$releases")
+          test "$found" = "false" || { echo "Release or draft $tag already exists" >&2; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gt-*
+          merge-multiple: true
+          path: packages
+      - run: sudo apt-get update && sudo apt-get install -y minisign
+      - name: Sign and verify every package and the manifest
+        env:
+          GT_SIGNING_PRIVATE_KEY: ${{ secrets.GT_SIGNING_PRIVATE_KEY }}
+          GT_SIGNING_PASSWORD: ${{ secrets.GT_SIGNING_PASSWORD }}
+        run: python3 script/gt-release.py packages "$VERSION" "$STAMP"
+      - name: Create draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "gt-v$VERSION" packages/* --draft --target "$GITHUB_SHA" --title "Runner GT $VERSION" --generate-notes
