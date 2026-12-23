@@ -172,7 +172,7 @@ impl FilesView {
                 };
                 self.load(folders, cx);
             }
-            FilesEvent::Status { root, status } => {
+            FilesEvent::Status { root, status, .. } => {
                 if !self.shown {
                     return;
                 }

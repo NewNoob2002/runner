@@ -1639,3 +1639,124 @@ fn unwatch_and_client_gone_on_native_roots_perform_zero_fs_syscalls() {
     });
     assert!(core.files.watched_roots().is_empty());
 }
+
+#[cfg(unix)]
+#[test]
+fn git_lookup_caches_executable_and_handles_path_changes_and_late_install_1632() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let make_fake_git = |dir: &Path| {
+        let exe = dir.join("git");
+        std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    };
+
+    let mut env = LoginShellEnv {
+        path: Some(dir_a.path().display().to_string()),
+        ..Default::default()
+    };
+    env.vars.insert(
+        crate::runtime_status::TEST_ISOLATE_PATH_ENV.into(),
+        "1".into(),
+    );
+    let shared_env = Arc::new(RwLock::new(env));
+    let files = FilesService::new(shared_env.clone(), EventChannel::new());
+
+    // 1. Missing git is not cached: installing git into the same PATH dir is seen immediately.
+    assert!(files.git().is_none());
+    assert_eq!(files.git_find_scans(), 1);
+    assert!(files.git().is_none());
+    assert_eq!(files.git_find_scans(), 2);
+
+    let exe_a = make_fake_git(dir_a.path());
+    let first = files.git().expect("late-installed git found on same PATH");
+    assert_eq!(first.host_executable(), Some(exe_a.as_path()));
+    assert_eq!(files.git_find_scans(), 3);
+
+    // 2. Repeated lookups with the same PATH hit the cache without re-scanning PATH.
+    for _ in 0..5 {
+        let hit = files.git().expect("cached git hit");
+        assert_eq!(hit.host_executable(), Some(exe_a.as_path()));
+    }
+    assert_eq!(files.git_find_scans(), 3);
+
+    // 3. Changing PATH invalidates the cache and resolves the new git executable.
+    let exe_b = make_fake_git(dir_b.path());
+    shared_env.write().unwrap().path = Some(format!(
+        "{}:{}",
+        dir_b.path().display(),
+        dir_a.path().display()
+    ));
+    let moved = files.git().expect("updated PATH resolves new git");
+    assert_eq!(moved.host_executable(), Some(exe_b.as_path()));
+    assert_eq!(files.git_find_scans(), 4);
+    assert_eq!(
+        files
+            .git()
+            .and_then(|g| g.host_executable().map(Path::to_path_buf)),
+        Some(exe_b.clone())
+    );
+    assert_eq!(files.git_find_scans(), 4);
+
+    // 4. Removing the cached binary invalidates the cache and falls back to the next PATH entry.
+    std::fs::remove_file(&exe_b).unwrap();
+    let fallback = files.git().expect("fallback to remaining PATH entry");
+    assert_eq!(fallback.host_executable(), Some(exe_a.as_path()));
+    assert_eq!(files.git_find_scans(), 5);
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_starts_with_one_rev_parse_1631() {
+    let fixture = repo();
+    let root = fixture.path().to_path_buf();
+    let (wrapper, files, mut rx) = wrapped_git();
+    files.watch(1, root.clone()).unwrap();
+    next_event(&mut rx, &root, FILES_STATUS_EVENT);
+    let log = std::fs::read_to_string(wrapper.path().join("runs")).unwrap();
+    let runs = log
+        .lines()
+        .filter(|line| line.contains("rev-parse"))
+        .count();
+    assert_eq!(runs, 1, "{log}");
+}
+
+#[test]
+fn files_status_event_marks_after_change_1631() {
+    use runner_core::protocol::files::FilesStatusChanged;
+    let fixture = repo();
+    let root = fixture.path();
+    let (files, mut rx) = service();
+
+    // 1. Startup watch emits `after_change: false`.
+    files.watch(1, root.to_path_buf()).unwrap();
+    let startup: FilesStatusChanged =
+        serde_json::from_value(next_event(&mut rx, root, FILES_STATUS_EVENT).payload).unwrap();
+    assert!(!startup.after_change);
+    events_during(&mut rx, root, Duration::from_millis(700));
+
+    // 2. Disk edit emits `files/changed` then `files/status` with `after_change: true`.
+    std::fs::write(root.join("a.txt"), "a\nedited\n").unwrap();
+    let events = events_during(
+        &mut rx,
+        root,
+        super::watch::MAX_WAIT + Duration::from_secs(1),
+    );
+    assert_eq!(
+        events.iter().map(|e| e.name).collect::<Vec<_>>(),
+        [FILES_CHANGED_EVENT, FILES_STATUS_EVENT]
+    );
+    let edit_status: FilesStatusChanged =
+        serde_json::from_value(events[1].payload.clone()).unwrap();
+    assert!(edit_status.after_change);
+
+    // 3. Standalone git commit (git-only metadata/index change) emits `after_change: false`.
+    git(root, &["add", "a.txt"]);
+    git(root, &["commit", "-q", "-m", "commit edit"]);
+    let commit_status: FilesStatusChanged =
+        serde_json::from_value(next_event(&mut rx, root, FILES_STATUS_EVENT).payload).unwrap();
+    assert!(!commit_status.after_change);
+}

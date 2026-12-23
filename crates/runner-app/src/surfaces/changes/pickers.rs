@@ -251,7 +251,7 @@ impl ChangesView {
         if let Some(focus) = return_focus {
             focus.focus(window, cx);
         }
-        self.load_snapshot_inner(true, true, false, cx);
+        self.load_snapshot_invalidating_in_flight(true, true, false, cx);
         cx.notify();
     }
 

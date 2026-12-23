@@ -95,6 +95,7 @@ pub(crate) enum FilesEvent {
     Status {
         root: PathBuf,
         status: Arc<PreparedStatus>,
+        after_change: bool,
     },
     Viewed(ChangesViewed),
     RootChanged {

@@ -70,7 +70,7 @@ impl RootWatch {
             root_canonical: prepared.root_canonical,
             checkout_top,
             git: prepared.git,
-            repo: None,
+            repo: prepared.repo,
             git_dir_canonical: None,
             common_dir_canonical: None,
             status: GitStatus::default(),
@@ -219,7 +219,6 @@ impl Watch {
                 return;
             }
         };
-        self.repo = self.git.as_ref().and_then(|git| git.rev_parse(&self.root));
         if let Some(repo) = &self.repo {
             self.git_dir_canonical = repo.git_dir.canonicalize().ok();
             self.common_dir_canonical = repo.common_dir.canonicalize().ok();
@@ -257,7 +256,7 @@ impl Watch {
         }
         self.watch_root(&mut watcher);
         if self.repo.is_some() {
-            self.refresh_status(&mut watcher, true);
+            self.refresh_status(&mut watcher, true, false);
         }
         let mut next_poll = Instant::now() + POLL;
         loop {
@@ -283,7 +282,7 @@ impl Watch {
                 next_poll = Instant::now() + POLL;
                 if self.repo.is_some()
                     && !self.root_missing
-                    && self.refresh_status(&mut watcher, false)
+                    && self.refresh_status(&mut watcher, false, true)
                 {
                     self.emit_changed(vec![String::new()], Vec::new(), false);
                 }
@@ -345,24 +344,19 @@ impl Watch {
                 continue;
             }
             self.root_missing = false;
-            let status_changed = self.repo.is_some() && self.refresh_wsl_status(false);
+            let status_changed = self.repo.is_some() && self.refresh_wsl_status(false, true);
             let (changed_folders, changed_paths, git_meta_changed) = self.poll_wsl_stamps();
+            let emitted_changed = !changed_folders.is_empty() || !changed_paths.is_empty();
             if status_changed {
                 // Pass empty `paths` on status changes so `FilesView` rescans
                 // all expanded folders and `UnifiedViewer` reloads open tabs,
                 // matching host polling (`watch.rs:288`).
                 self.emit_changed(vec![String::new()], Vec::new(), false);
-            } else if !changed_folders.is_empty() || !changed_paths.is_empty() {
+            } else if emitted_changed {
                 self.emit_changed(changed_folders, changed_paths, false);
             }
             if git_meta_changed && !status_changed && self.repo.is_some() {
-                self.events.emit(
-                    FILES_STATUS_EVENT,
-                    &FilesStatusChanged {
-                        root: self.root.clone(),
-                        status: self.status.clone(),
-                    },
-                );
+                self.emit_status(emitted_changed);
             }
         }
     }
@@ -391,26 +385,20 @@ impl Watch {
             *top = self.repo.as_ref().map(|repo| repo.top.clone());
         }
         if self.repo.is_some() {
-            self.refresh_wsl_status(emit_first_status);
+            self.refresh_wsl_status(emit_first_status, false);
         }
         self.wsl_stamps = self.snapshot_wsl_stamps().0;
         true
     }
 
-    fn refresh_wsl_status(&mut self, first: bool) -> bool {
+    fn refresh_wsl_status(&mut self, first: bool, after_change: bool) -> bool {
         let Some(status) = self.run_status(StatusSince::Now) else {
             return false;
         };
         let changed = status != self.status;
         self.status = status;
         if first || changed {
-            self.events.emit(
-                FILES_STATUS_EVENT,
-                &FilesStatusChanged {
-                    root: self.root.clone(),
-                    status: self.status.clone(),
-                },
-            );
+            self.emit_status(after_change);
         }
         changed
     }
@@ -764,18 +752,12 @@ impl Watch {
             );
         }
         if self.repo.is_some() && (files_changed || pending.git) {
-            let status_changed = self.refresh_status(watcher, false);
+            let status_changed = self.refresh_status(watcher, false, files_changed);
             if pending.git_meta
                 && !status_changed
                 && runner_core::app_paths::is_existing_dir(&self.root)
             {
-                self.events.emit(
-                    FILES_STATUS_EVENT,
-                    &FilesStatusChanged {
-                        root: self.root.clone(),
-                        status: self.status.clone(),
-                    },
-                );
+                self.emit_status(files_changed);
             }
         }
     }
@@ -788,6 +770,19 @@ impl Watch {
                 folders,
                 paths,
                 root_missing,
+            },
+        );
+    }
+
+    /// `after_change` says a `files/changed` event for the same change goes out
+    /// too, so a view that reloads on that one need not reload again (#1631).
+    fn emit_status(&self, after_change: bool) {
+        self.events.emit(
+            FILES_STATUS_EVENT,
+            &FilesStatusChanged {
+                root: self.root.clone(),
+                status: self.status.clone(),
+                after_change,
             },
         );
     }
@@ -805,7 +800,12 @@ impl Watch {
 
     /// Runs `git status` and reports it when it changed, or always on the
     /// first run. Returns whether it changed.
-    fn refresh_status(&mut self, watcher: &mut RecommendedWatcher, first: bool) -> bool {
+    fn refresh_status(
+        &mut self,
+        watcher: &mut RecommendedWatcher,
+        first: bool,
+        after_change: bool,
+    ) -> bool {
         // An event brought this here, so a run that began before it won't do.
         let Some(status) = self.run_status(StatusSince::Now) else {
             if !runner_core::app_paths::is_existing_dir(&self.root) {
@@ -819,13 +819,7 @@ impl Watch {
             != (&self.status.ignored, self.status.root_ignored);
         self.status = status;
         if first || changed {
-            self.events.emit(
-                FILES_STATUS_EVENT,
-                &FilesStatusChanged {
-                    root: self.root.clone(),
-                    status: self.status.clone(),
-                },
-            );
+            self.emit_status(after_change);
         }
         #[cfg(target_os = "linux")]
         if ignored_changed {

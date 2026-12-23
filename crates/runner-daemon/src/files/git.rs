@@ -36,16 +36,19 @@ pub(super) struct RecordedGitCommand {
 }
 
 #[cfg(test)]
+pub(super) type SharedGitRecorder = Arc<std::sync::Mutex<Vec<RecordedGitCommand>>>;
+
+#[cfg(test)]
 thread_local! {
-    static GIT_COMMAND_RECORDER: std::cell::RefCell<Option<Vec<RecordedGitCommand>>> =
+    static GIT_COMMAND_RECORDER: std::cell::RefCell<Option<SharedGitRecorder>> =
         const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 fn record_git_command(command: &Command, stdin: Option<&[u8]>) {
     GIT_COMMAND_RECORDER.with(|slot| {
-        if let Some(entries) = slot.borrow_mut().as_mut() {
-            entries.push(RecordedGitCommand {
+        if let Some(entries) = slot.borrow().as_ref() {
+            entries.lock().unwrap().push(RecordedGitCommand {
                 args: command
                     .get_args()
                     .map(|arg| arg.to_string_lossy().into_owned())
@@ -57,8 +60,13 @@ fn record_git_command(command: &Command, stdin: Option<&[u8]>) {
 }
 
 #[cfg(test)]
-pub(super) fn record_git_commands<T>(run: impl FnOnce() -> T) -> (T, Vec<RecordedGitCommand>) {
-    struct Reset(Option<Vec<RecordedGitCommand>>);
+fn current_git_recorder() -> Option<SharedGitRecorder> {
+    GIT_COMMAND_RECORDER.with(|slot| slot.borrow().clone())
+}
+
+#[cfg(test)]
+fn with_git_recorder<T>(recorder: Option<SharedGitRecorder>, run: impl FnOnce() -> T) -> T {
+    struct Reset(Option<SharedGitRecorder>);
     impl Drop for Reset {
         fn drop(&mut self) {
             GIT_COMMAND_RECORDER.with(|slot| {
@@ -67,13 +75,50 @@ pub(super) fn record_git_commands<T>(run: impl FnOnce() -> T) -> (T, Vec<Recorde
         }
     }
 
-    let previous = GIT_COMMAND_RECORDER.with(|slot| slot.borrow_mut().replace(Vec::new()));
+    let previous =
+        GIT_COMMAND_RECORDER.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), recorder));
     let _reset = Reset(previous);
-    let value = run();
-    let recorded = GIT_COMMAND_RECORDER
-        .with(|slot| slot.borrow_mut().take())
-        .unwrap_or_default();
+    run()
+}
+
+#[cfg(test)]
+pub(super) fn record_git_commands<T>(run: impl FnOnce() -> T) -> (T, Vec<RecordedGitCommand>) {
+    let recorder = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let value = with_git_recorder(Some(Arc::clone(&recorder)), run);
+    let recorded = std::mem::take(&mut *recorder.lock().unwrap());
     (value, recorded)
+}
+
+/// Runs `left` and `right` concurrently using one scoped worker thread,
+/// propagating the test git command recorder so subprocess-count tests observe
+/// every git invocation across both branches.
+pub(super) fn join_git_ops<A, B, FA, FB>(left: FA, right: FB) -> (A, B)
+where
+    A: Send,
+    B: Send,
+    FA: FnOnce() -> A + Send,
+    FB: FnOnce() -> B + Send,
+{
+    #[cfg(test)]
+    let recorder = current_git_recorder();
+    std::thread::scope(|scope| {
+        let right_handle = scope.spawn(move || {
+            #[cfg(test)]
+            {
+                with_git_recorder(recorder, right)
+            }
+            #[cfg(not(test))]
+            {
+                right()
+            }
+        });
+        let left_val = left();
+        let right_val = match right_handle.join() {
+            Ok(val) => val,
+            Err(payload) => std::panic::resume_unwind(payload),
+        };
+        (left_val, right_val)
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -140,11 +185,27 @@ pub fn checkout_top(dir: &Path) -> Option<(PathBuf, String)> {
 impl Git {
     pub fn find(path_env: String) -> Option<Self> {
         let exe = runner_core::protocol::runtime_paths::find_executable("git", &path_env)?;
-        Some(Self {
+        Some(Self::from_executable(exe, path_env, Default::default()))
+    }
+
+    pub(crate) fn from_executable(
+        exe: PathBuf,
+        path_env: String,
+        worktree_list_without_z: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
             backend: GitBackend::Host { exe, path_env },
             timeout: GIT_COMMAND_DEADLINE,
-            worktree_list_without_z: Default::default(),
-        })
+            worktree_list_without_z,
+        }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn host_executable(&self) -> Option<&Path> {
+        match &self.backend {
+            GitBackend::Host { exe, .. } => Some(exe.as_path()),
+            GitBackend::Wsl { .. } => None,
+        }
     }
 
     pub(crate) fn for_wsl(
@@ -1184,6 +1245,7 @@ mod tests {
         let event = runner_core::protocol::files::FilesStatusChanged {
             root: "/repo".into(),
             status,
+            after_change: false,
         };
         let frame =
             runner_core::protocol::wire::Frame::json(runner_core::protocol::wire::EVENT, &event)

@@ -171,7 +171,7 @@ impl ChangesView {
             _ => false,
         };
         if external_base_change {
-            self.load_snapshot_inner(true, true, false, cx);
+            self.load_snapshot_invalidating_in_flight(true, true, false, cx);
         }
         let look = Look::current(cx);
         let tree_pref = files::settings(cx).is_some_and(|s| s.changes_tree_view);

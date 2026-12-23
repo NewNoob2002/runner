@@ -86,58 +86,323 @@ pub(super) fn short_sha(full: &str) -> String {
     full.chars().take(7).collect()
 }
 
-pub(super) fn resolve_auto_base(git: &Git, top: &Path) -> Result<Option<(String, String)>> {
-    let ref_exists = |full_ref: &str| -> Result<bool> {
-        let query = format!("{full_ref}^{{commit}}");
-        Ok(try_run_git(git, top, &["rev-parse", "--verify", "--quiet", &query])?.is_some())
-    };
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedRef {
+    pub(super) short_name: String,
+    pub(super) commit_sha: String,
+}
 
-    let mut chosen: Option<(String, String)> = None;
-    if ref_exists("refs/remotes/origin/HEAD")? {
-        let name = match try_run_git(
-            git,
-            top,
-            &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-        )? {
-            Some(target) => {
-                let target = trimmed_utf8(target);
-                target
-                    .strip_prefix("refs/remotes/")
-                    .unwrap_or(&target)
-                    .to_owned()
+#[derive(Debug, Clone)]
+struct RefEntry {
+    commit_sha: String,
+    symref: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct BaseRefTable {
+    refs: HashMap<String, RefEntry>,
+}
+
+impl BaseRefTable {
+    fn get(&self, full_ref: &str) -> Option<&RefEntry> {
+        self.refs.get(full_ref)
+    }
+}
+
+enum RequestedSpec {
+    Invalid,
+    Fallback,
+    Exact {
+        short_name: String,
+        full_ref: String,
+    },
+    Slashed {
+        short_name: String,
+        local_ref: String,
+        remote_ref: String,
+    },
+}
+
+fn requested_spec(requested: &str) -> RequestedSpec {
+    if requested.is_empty()
+        || requested.starts_with('-')
+        || requested == "HEAD"
+        || requested.bytes().any(|b| b <= 0x20 || b == 0x7f)
+    {
+        return RequestedSpec::Invalid;
+    }
+    if requested.contains(['*', '?', '[']) {
+        return RequestedSpec::Fallback;
+    }
+    if let Some(short) = requested.strip_prefix("refs/heads/") {
+        if short.is_empty() {
+            RequestedSpec::Invalid
+        } else {
+            RequestedSpec::Exact {
+                short_name: short.to_owned(),
+                full_ref: requested.to_owned(),
             }
-            None => "origin/HEAD".to_owned(),
-        };
-        chosen = Some((name, "refs/remotes/origin/HEAD".to_owned()));
-    } else if ref_exists("refs/remotes/origin/main")? {
-        chosen = Some((
-            "origin/main".to_owned(),
-            "refs/remotes/origin/main".to_owned(),
-        ));
-    } else if ref_exists("refs/remotes/origin/master")? {
-        chosen = Some((
-            "origin/master".to_owned(),
-            "refs/remotes/origin/master".to_owned(),
-        ));
-    } else if !has_origin_remote(git, top)? {
-        if ref_exists("refs/heads/main")? {
-            chosen = Some(("main".to_owned(), "refs/heads/main".to_owned()));
-        } else if ref_exists("refs/heads/master")? {
-            chosen = Some(("master".to_owned(), "refs/heads/master".to_owned()));
+        }
+    } else if let Some(short) = requested.strip_prefix("refs/remotes/") {
+        if short.contains('/') && !short.ends_with("/HEAD") {
+            RequestedSpec::Exact {
+                short_name: short.to_owned(),
+                full_ref: requested.to_owned(),
+            }
+        } else {
+            RequestedSpec::Invalid
+        }
+    } else if requested.starts_with("refs/") {
+        RequestedSpec::Invalid
+    } else if requested.contains('/') && !requested.ends_with("/HEAD") {
+        RequestedSpec::Slashed {
+            short_name: requested.to_owned(),
+            local_ref: format!("refs/heads/{requested}"),
+            remote_ref: format!("refs/remotes/{requested}"),
+        }
+    } else if !requested.contains('/') {
+        RequestedSpec::Exact {
+            short_name: requested.to_owned(),
+            full_ref: format!("refs/heads/{requested}"),
+        }
+    } else {
+        RequestedSpec::Invalid
+    }
+}
+
+/// Fetches candidate auto-base refs and any requested base ref candidates in a
+/// single `git for-each-ref` process, peeling commit-pointing tags and omitting
+/// dangling symrefs (#1631).
+pub(super) fn fetch_base_ref_table(
+    git: &Git,
+    top: &Path,
+    requested: Option<&str>,
+    include_auto: bool,
+) -> Result<BaseRefTable> {
+    let mut patterns: Vec<String> = Vec::with_capacity(7);
+    let mut push_unique = |pattern: &str| {
+        if !patterns.iter().any(|existing| existing == pattern) {
+            patterns.push(pattern.to_owned());
+        }
+    };
+    if include_auto {
+        for auto_ref in [
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+            "refs/remotes/origin/master",
+            "refs/heads/main",
+            "refs/heads/master",
+        ] {
+            push_unique(auto_ref);
         }
     }
+    if let Some(req) = requested {
+        match requested_spec(req) {
+            RequestedSpec::Exact { full_ref, .. } => push_unique(&full_ref),
+            RequestedSpec::Slashed {
+                local_ref,
+                remote_ref,
+                ..
+            } => {
+                push_unique(&local_ref);
+                push_unique(&remote_ref);
+            }
+            RequestedSpec::Invalid | RequestedSpec::Fallback => {}
+        }
+    }
+    if patterns.is_empty() {
+        return Ok(BaseRefTable::default());
+    }
 
-    let Some((name, full_ref)) = chosen else {
+    let mut args: Vec<&str> = Vec::with_capacity(patterns.len() + 2);
+    args.push("for-each-ref");
+    args.push(
+        "--format=%(refname)%00%(objecttype)%00%(symref)%00%(objectname)%00%(*objecttype)%00%(*objectname)",
+    );
+    for pattern in &patterns {
+        args.push(pattern.as_str());
+    }
+    let raw = run_git(git, top, &args)?;
+    Ok(parse_base_ref_table(&raw))
+}
+
+fn parse_base_ref_table(raw: &[u8]) -> BaseRefTable {
+    let mut refs = HashMap::new();
+    for line in raw.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let mut parts = line.split(|&b| b == 0);
+        let refname = String::from_utf8_lossy(parts.next().unwrap_or_default());
+        let obj_type = String::from_utf8_lossy(parts.next().unwrap_or_default());
+        let symref = String::from_utf8_lossy(parts.next().unwrap_or_default());
+        let oid = String::from_utf8_lossy(parts.next().unwrap_or_default());
+        let peeled_type = String::from_utf8_lossy(parts.next().unwrap_or_default());
+        let peeled_oid = String::from_utf8_lossy(parts.next().unwrap_or_default());
+
+        let commit_sha = if obj_type == "commit" && !oid.is_empty() {
+            oid.into_owned()
+        } else if obj_type == "tag" && peeled_type == "commit" && !peeled_oid.is_empty() {
+            peeled_oid.into_owned()
+        } else {
+            continue;
+        };
+        refs.insert(
+            refname.into_owned(),
+            RefEntry {
+                commit_sha,
+                symref: (!symref.is_empty()).then(|| symref.into_owned()),
+            },
+        );
+    }
+    BaseRefTable { refs }
+}
+
+fn cached_remotes<'a>(
+    git: &Git,
+    top: &Path,
+    remotes_cache: &'a mut Option<Vec<String>>,
+) -> Result<&'a [String]> {
+    if remotes_cache.is_none() {
+        *remotes_cache = Some(list_remotes(git, top)?);
+    }
+    Ok(remotes_cache.as_deref().unwrap_or(&[]))
+}
+
+pub(super) fn select_auto_base(
+    git: &Git,
+    top: &Path,
+    table: &BaseRefTable,
+    remotes_cache: &mut Option<Vec<String>>,
+) -> Result<Option<ResolvedRef>> {
+    if let Some(entry) = table.get("refs/remotes/origin/HEAD") {
+        let short_name = match entry.symref.as_deref() {
+            Some(target) => target
+                .strip_prefix("refs/remotes/")
+                .unwrap_or(target)
+                .to_owned(),
+            None => "origin/HEAD".to_owned(),
+        };
+        return Ok(Some(ResolvedRef {
+            short_name,
+            commit_sha: entry.commit_sha.clone(),
+        }));
+    }
+    if let Some(entry) = table.get("refs/remotes/origin/main") {
+        return Ok(Some(ResolvedRef {
+            short_name: "origin/main".to_owned(),
+            commit_sha: entry.commit_sha.clone(),
+        }));
+    }
+    if let Some(entry) = table.get("refs/remotes/origin/master") {
+        return Ok(Some(ResolvedRef {
+            short_name: "origin/master".to_owned(),
+            commit_sha: entry.commit_sha.clone(),
+        }));
+    }
+    let local_candidate = table
+        .get("refs/heads/main")
+        .map(|entry| ("main", entry))
+        .or_else(|| {
+            table
+                .get("refs/heads/master")
+                .map(|entry| ("master", entry))
+        });
+    if let Some((short_name, entry)) = local_candidate {
+        let remotes = cached_remotes(git, top, remotes_cache)?;
+        if !remotes.iter().any(|remote| remote == "origin") {
+            return Ok(Some(ResolvedRef {
+                short_name: short_name.to_owned(),
+                commit_sha: entry.commit_sha.clone(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Resolves `requested` as a real local (`refs/heads/…`) or remote-tracking
+/// (`refs/remotes/…`) branch ref from `table`, refusing tags, commit ids,
+/// revision suffixes and `HEAD` symrefs. Only queries `git remote` on the rare
+/// collision where both `refs/heads/<req>` and `refs/remotes/<req>` exist.
+pub(super) fn select_requested_base(
+    git: &Git,
+    top: &Path,
+    requested: &str,
+    table: &BaseRefTable,
+    remotes_cache: &mut Option<Vec<String>>,
+) -> Result<Option<ResolvedRef>> {
+    // An alias for another ref (`git symbolic-ref`) is not a branch of its own.
+    let branch = |full_ref: &str| table.get(full_ref).filter(|entry| entry.symref.is_none());
+    match requested_spec(requested) {
+        RequestedSpec::Invalid => Ok(None),
+        RequestedSpec::Fallback => verify_branch_ref(git, top, requested),
+        RequestedSpec::Exact {
+            short_name,
+            full_ref,
+        } => Ok(branch(&full_ref).map(|entry| ResolvedRef {
+            short_name,
+            commit_sha: entry.commit_sha.clone(),
+        })),
+        RequestedSpec::Slashed {
+            short_name,
+            local_ref,
+            remote_ref,
+        } => match (branch(&local_ref), branch(&remote_ref)) {
+            (Some(local), None) => Ok(Some(ResolvedRef {
+                short_name,
+                commit_sha: local.commit_sha.clone(),
+            })),
+            (None, Some(remote)) => Ok(Some(ResolvedRef {
+                short_name,
+                commit_sha: remote.commit_sha.clone(),
+            })),
+            (None, None) => Ok(None),
+            (Some(local), Some(remote)) => {
+                let remotes = cached_remotes(git, top, remotes_cache)?;
+                let starts_with_remote = remotes.iter().any(|remote_name| {
+                    requested
+                        .strip_prefix(remote_name.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+                });
+                let chosen = if starts_with_remote { remote } else { local };
+                Ok(Some(ResolvedRef {
+                    short_name,
+                    commit_sha: chosen.commit_sha.clone(),
+                }))
+            }
+        },
+    }
+}
+
+pub(super) fn merge_base_with_head(
+    git: &Git,
+    top: &Path,
+    head_full: &str,
+    target: &ResolvedRef,
+) -> Result<Option<String>> {
+    if head_full == target.commit_sha {
+        return Ok(Some(head_full.to_owned()));
+    }
+    Ok(
+        try_run_git(git, top, &["merge-base", head_full, &target.commit_sha])?
+            .map(trimmed_utf8)
+            .filter(|s| !s.is_empty()),
+    )
+}
+
+pub(super) fn resolve_auto_base(git: &Git, top: &Path) -> Result<Option<(String, String)>> {
+    let table = fetch_base_ref_table(git, top, None, true)?;
+    let mut remotes_cache = None;
+    let Some(chosen) = select_auto_base(git, top, &table, &mut remotes_cache)? else {
         return Ok(None);
     };
-    let Some(merge_base) = try_run_git(git, top, &["merge-base", "HEAD", &full_ref])? else {
+    let Some(merge_base) = try_run_git(git, top, &["merge-base", "HEAD", &chosen.commit_sha])?
+    else {
         return Ok(None);
     };
     let merge_base = trimmed_utf8(merge_base);
     if merge_base.is_empty() {
         return Ok(None);
     }
-    Ok(Some((name, merge_base)))
+    Ok(Some((chosen.short_name, merge_base)))
 }
 
 pub(crate) fn worktree_auto_base_with_deadline(
@@ -170,14 +435,9 @@ pub(crate) fn worktree_auto_base(files: &super::FilesService, top: &Path) -> Opt
         .flatten()
 }
 
-/// Verifies `requested` as a real local (`refs/heads/…`) or remote-tracking
-/// (`refs/remotes/…`) branch ref, refusing tags, commit ids, revision suffixes
-/// and `HEAD` symrefs. Returns `(short_name, full_ref)` when valid.
-pub(super) fn verify_branch_ref(
-    git: &Git,
-    top: &Path,
-    requested: &str,
-) -> Result<Option<(String, String)>> {
+/// Fallback verifier for branch names containing glob metacharacters (`*`, `?`,
+/// `[`) that cannot be passed literally as `git for-each-ref` patterns.
+fn verify_branch_ref(git: &Git, top: &Path, requested: &str) -> Result<Option<ResolvedRef>> {
     if requested.is_empty()
         || requested.starts_with('-')
         || requested == "HEAD"
@@ -244,26 +504,15 @@ pub(super) fn verify_branch_ref(
         else {
             continue;
         };
-        if !trimmed_utf8(sha).is_empty() {
-            return Ok(Some((short_name, full_ref)));
+        let commit_sha = trimmed_utf8(sha);
+        if !commit_sha.is_empty() {
+            return Ok(Some(ResolvedRef {
+                short_name,
+                commit_sha,
+            }));
         }
     }
     Ok(None)
-}
-
-pub(super) fn resolve_branch_merge_base(
-    git: &Git,
-    top: &Path,
-    base: Option<&str>,
-) -> Result<Option<String>> {
-    if let Some(requested) = base
-        && let Some((_, full_ref)) = verify_branch_ref(git, top, requested)?
-    {
-        return Ok(try_run_git(git, top, &["merge-base", "HEAD", &full_ref])?
-            .map(trimmed_utf8)
-            .filter(|s| !s.is_empty()));
-    }
-    Ok(resolve_auto_base(git, top)?.map(|(_, merge_base)| merge_base))
 }
 
 pub(super) fn list_remotes(git: &Git, top: &Path) -> Result<Vec<String>> {
@@ -275,12 +524,6 @@ pub(super) fn list_remotes(git: &Git, top: &Path) -> Result<Vec<String>> {
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect())
-}
-
-fn has_origin_remote(git: &Git, top: &Path) -> Result<bool> {
-    Ok(list_remotes(git, top)?
-        .iter()
-        .any(|remote| remote == "origin"))
 }
 
 pub(super) fn git_blob_size(git: &Git, top: &Path, oid: &str) -> Result<u64> {

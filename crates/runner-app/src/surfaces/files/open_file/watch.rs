@@ -433,7 +433,7 @@ impl UnifiedViewer {
                 self.reload_changed(Some(changed), cx);
                 self.refresh_uncommitted_paths(false, cx);
             }
-            FilesEvent::Status { root, status } => {
+            FilesEvent::Status { root, status, .. } => {
                 if self.shown
                     && self
                         .root_path()

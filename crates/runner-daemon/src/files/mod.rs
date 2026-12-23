@@ -224,6 +224,7 @@ fn record_wsl_lru_entry(
 pub struct PreparedWatch {
     git: Option<Git>,
     root_canonical: PathBuf,
+    repo: Option<git::RepoPaths>,
     checkout_top: Option<PathBuf>,
     wsl_distro: Option<String>,
     wsl_dormant: bool,
@@ -241,15 +242,45 @@ struct Watched {
 #[cfg(test)]
 type TestGate = Arc<Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>>;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GitExeCacheKey {
+    path_env: String,
+    #[cfg(windows)]
+    pathext: Option<String>,
+}
+
+impl GitExeCacheKey {
+    fn current(path_env: String) -> Self {
+        Self {
+            path_env,
+            #[cfg(windows)]
+            pathext: std::env::var("PATHEXT").ok(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CachedGitExe {
+    key: GitExeCacheKey,
+    exe: PathBuf,
+}
+
+// A hit is used as is: a git installed later in an earlier PATH folder is picked
+// up when PATH changes, the cached one goes away, or the daemon restarts.
+type GitExeCache = Arc<Mutex<Option<CachedGitExe>>>;
+
 #[derive(Clone)]
 pub(crate) struct GitLookup {
     shell_env: SharedShellEnv,
     wsl: Arc<crate::wsl::WslService>,
     app_data_dir: Option<PathBuf>,
+    git_exe_cache: GitExeCache,
     git_missing_logged: Arc<AtomicBool>,
     worktree_list_without_z: Arc<AtomicBool>,
     #[cfg(test)]
     find_gate: TestGate,
+    #[cfg(test)]
+    find_scans: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl GitLookup {
@@ -260,11 +291,38 @@ impl GitLookup {
             let _ = release.recv();
         }
         let path = crate::runtime_status::direct_chat_path(&self.shell_env.read().unwrap());
-        let git = Git::find(path).map(|mut git| {
-            git.worktree_list_without_z = self.worktree_list_without_z.clone();
-            git
-        });
-        if git.is_none() && !self.git_missing_logged.swap(true, Ordering::Relaxed) {
+        let key = GitExeCacheKey::current(path.clone());
+        let cached = self.git_exe_cache.lock().unwrap().clone();
+        let exe = if let Some(entry) = cached
+            && entry.key == key
+            && runner_core::protocol::runtime_paths::validate_executable_path(&entry.exe).is_ok()
+        {
+            Some(entry.exe)
+        } else {
+            #[cfg(test)]
+            self.find_scans.fetch_add(1, Ordering::SeqCst);
+            let found = runner_core::protocol::runtime_paths::find_executable("git", &path);
+            let mut slot = self.git_exe_cache.lock().unwrap();
+            match &found {
+                Some(exe) => {
+                    *slot = Some(CachedGitExe {
+                        key,
+                        exe: exe.clone(),
+                    });
+                }
+                None => {
+                    // Never cache a miss so a later `git` install on the same
+                    // PATH is picked up on the next request.
+                    *slot = None;
+                }
+            }
+            found
+        };
+        let git =
+            exe.map(|exe| Git::from_executable(exe, path, self.worktree_list_without_z.clone()));
+        if git.is_some() {
+            self.git_missing_logged.store(false, Ordering::Relaxed);
+        } else if !self.git_missing_logged.swap(true, Ordering::Relaxed) {
             log::warn!("git is not on PATH; the Files view shows every root as a plain folder");
         }
         git
@@ -313,6 +371,7 @@ pub struct FilesService {
     wsl: RwLock<Arc<crate::wsl::WslService>>,
     app_data_dir: RwLock<Option<PathBuf>>,
     wsl_watched_lru: WslWatchedLru,
+    git_exe_cache: GitExeCache,
     git_missing_logged: Arc<AtomicBool>,
     worktree_list_without_z: Arc<AtomicBool>,
     status_runs: Arc<StatusRuns>,
@@ -329,6 +388,8 @@ pub struct FilesService {
     watch_gate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     #[cfg(test)]
     git_find_gate: TestGate,
+    #[cfg(test)]
+    git_find_scans: Arc<std::sync::atomic::AtomicUsize>,
     #[cfg(test)]
     missing_worktree_hooks: Mutex<HashMap<PathBuf, Box<dyn FnOnce() + Send>>>,
 }
@@ -349,6 +410,7 @@ impl FilesService {
             wsl: RwLock::new(Arc::new(crate::wsl::WslService::new())),
             app_data_dir: RwLock::new(None),
             wsl_watched_lru: Default::default(),
+            git_exe_cache: Default::default(),
             git_missing_logged: Arc::new(AtomicBool::new(false)),
             worktree_list_without_z: Default::default(),
             status_runs: Default::default(),
@@ -365,6 +427,8 @@ impl FilesService {
             watch_gate: Default::default(),
             #[cfg(test)]
             git_find_gate: Default::default(),
+            #[cfg(test)]
+            git_find_scans: Default::default(),
             #[cfg(test)]
             missing_worktree_hooks: Default::default(),
         }
@@ -408,11 +472,19 @@ impl FilesService {
             shell_env: self.shell_env.clone(),
             wsl: self.wsl(),
             app_data_dir: self.app_data_dir.read().unwrap().clone(),
+            git_exe_cache: self.git_exe_cache.clone(),
             git_missing_logged: self.git_missing_logged.clone(),
             worktree_list_without_z: self.worktree_list_without_z.clone(),
             #[cfg(test)]
             find_gate: self.git_find_gate.clone(),
+            #[cfg(test)]
+            find_scans: self.git_find_scans.clone(),
         }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn git_find_scans(&self) -> usize {
+        self.git_find_scans.load(Ordering::SeqCst)
     }
 
     /// `git` from the login-shell PATH. Without it every root is plain.
@@ -572,6 +644,7 @@ impl FilesService {
                 return Ok(PreparedWatch {
                     git,
                     root_canonical: root.to_path_buf(),
+                    repo: None,
                     checkout_top: None,
                     wsl_distro: Some(distro.clone()),
                     wsl_dormant: true,
@@ -592,20 +665,20 @@ impl FilesService {
                 .canonicalize()
                 .unwrap_or_else(|_| root_owned.clone());
             let git = git_lookup.find_for(&root_owned);
-            let checkout_top = match git.as_ref() {
+            let repo = match git.as_ref() {
                 Some(git) => git
                     .with_timeout(op_deadline.saturating_duration_since(std::time::Instant::now()))
-                    .try_rev_parse(&root_owned)?
-                    .map(|repo| repo.top),
+                    .try_rev_parse(&root_owned)?,
                 None => None,
-            }
-            .or_else(|| {
+            };
+            let checkout_top = repo.as_ref().map(|repo| repo.top.clone()).or_else(|| {
                 git::checkout_top(&root_canonical)
                     .map(|(top, _)| runner_core::app_paths::normalize_checkout_path(&top))
             });
             Ok(PreparedWatch {
                 git,
                 root_canonical,
+                repo,
                 checkout_top,
                 wsl_distro,
                 wsl_dormant: false,

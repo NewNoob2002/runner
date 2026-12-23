@@ -235,18 +235,50 @@ impl UnifiedViewer {
         let want_bytes = raster_image_format(&relative).is_some();
         let client = self.client.clone();
         let generation = self.generation;
+        let executor = cx.background_executor().clone();
         let task = cx.background_spawn(async move {
-            let diff = client.changes_diff(
-                &root,
-                &proto_target,
-                &relative,
-                req_base.as_deref(),
-                want_bytes,
-            )?;
+            let (diff_res, commits_opt) = if need_commits {
+                let diff_task = {
+                    let client = client.clone();
+                    let root = root.clone();
+                    let proto_target = proto_target.clone();
+                    let relative = relative.clone();
+                    let req_base = req_base.clone();
+                    executor.spawn(async move {
+                        client.changes_diff(
+                            &root,
+                            &proto_target,
+                            &relative,
+                            req_base.as_deref(),
+                            want_bytes,
+                        )
+                    })
+                };
+                let commits_task = {
+                    let client = client.clone();
+                    let root = root.clone();
+                    let req_base = req_base.clone();
+                    executor.spawn(async move {
+                        client.changes_commits(&root, req_base.as_deref()).ok()
+                    })
+                };
+                futures::future::join(diff_task, commits_task).await
+            } else {
+                (
+                    client.changes_diff(
+                        &root,
+                        &proto_target,
+                        &relative,
+                        req_base.as_deref(),
+                        want_bytes,
+                    ),
+                    None,
+                )
+            };
+            let diff = diff_res?;
             // Only query commits/files when rail metadata or fresh matching version hints are
             // absent; normal Changes rail previews supply both and issue only `changes_diff`.
             let (has_head, branch_update, resolved_base) = if need_commits {
-                let commits_opt = client.changes_commits(&root, req_base.as_deref()).ok();
                 (
                     commits_opt
                         .as_ref()

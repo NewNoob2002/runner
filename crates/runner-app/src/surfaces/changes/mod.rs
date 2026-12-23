@@ -88,6 +88,23 @@ pub(super) enum Body {
     Failed(SharedString),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SnapshotRequest {
+    pub(super) reload_same_diff: bool,
+    pub(super) clear_error: bool,
+    pub(super) allow_preview_replace: bool,
+    pub(super) invalidate_in_flight: bool,
+}
+
+impl SnapshotRequest {
+    pub(super) fn merge(&mut self, next: Self) {
+        self.reload_same_diff |= next.reload_same_diff;
+        self.clear_error |= next.clear_error;
+        self.allow_preview_replace |= next.allow_preview_replace;
+        self.invalidate_in_flight |= next.invalidate_in_flight;
+    }
+}
+
 pub(super) struct RootChanges {
     pub(super) root: FilesRoot,
     pub(super) commits: Option<ChangesCommits>,
@@ -104,6 +121,8 @@ pub(super) struct RootChanges {
     pub(super) selected_path: Option<String>,
     pub(super) highlighted_list_row: usize,
     pub(super) snapshot_seq: u64,
+    pub(super) in_flight_snapshot_seq: Option<u64>,
+    pub(super) pending_snapshot: Option<SnapshotRequest>,
     pub(super) files_seq: u64,
 }
 
@@ -153,6 +172,8 @@ pub(crate) struct ChangesView {
     hold_snapshots: bool,
     #[cfg(test)]
     held_snapshots: Vec<futures::channel::oneshot::Sender<()>>,
+    #[cfg(test)]
+    pub(super) snapshot_loads: usize,
     _hub: Subscription,
     _settings: Subscription,
 }
@@ -244,6 +265,8 @@ impl ChangesView {
             hold_snapshots: false,
             #[cfg(test)]
             held_snapshots: Vec::new(),
+            #[cfg(test)]
+            snapshot_loads: 0,
             _hub: hub_subscription,
             _settings: settings_subscription,
         };
@@ -342,6 +365,7 @@ impl ChangesView {
                 // hidden Changes rail cannot mutate the shared viewer after handoff.
                 state.snapshot_seq += 1;
                 state.files_seq += 1;
+                state.pending_snapshot = None;
             }
         } else if matches!(self.body, Body::WslStopped { waking: false, .. }) {
             self.resolve(cx);

@@ -424,6 +424,9 @@ pub struct FilesChanged {
 pub struct FilesStatusChanged {
     pub root: PathBuf,
     pub status: GitStatus,
+    /// True when a `files/changed` event is emitted for the same change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub after_change: bool,
 }
 
 #[cfg(test)]
