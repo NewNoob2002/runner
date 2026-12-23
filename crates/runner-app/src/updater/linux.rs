@@ -6,10 +6,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use super::gt::{fetch_release, http_client, verify_file, Release, PUBLIC_KEY};
 use anyhow::{bail, Context as _, Result};
-use base64::Engine as _;
 use gpui::{AsyncApp, Context, Task, WeakEntity};
-use serde::Deserialize;
 
 use super::{release_urls, UpdateInfo, UpdateState, UpdateStep, Updater};
 
@@ -20,7 +19,6 @@ use install::{attempt_path, available_update, sweep};
 pub use install::{relaunch, run_installer};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
-pub(super) const PUBLIC_KEY: &str = include_str!("../../../../packaging/windows-update-public-key");
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Candidate {
@@ -149,8 +147,12 @@ impl NativeUpdater {
                             &client,
                             release_urls(option_env!("RUNNER_RELEASE_CHANNEL")).0,
                         )?;
-                        let candidate =
-                            available_update(&release, option_env!("RUNNER_BUILD_STAMP"))?;
+                        let candidate = match release {
+                            Some(release) => {
+                                available_update(&release, option_env!("RUNNER_BUILD_STAMP"))?
+                            }
+                            None => None,
+                        };
                         sweep(
                             &updates_dir,
                             option_env!("RUNNER_BUILD_STAMP"),
@@ -437,48 +439,6 @@ impl Updater {
     }
 }
 
-#[derive(Deserialize)]
-struct Release {
-    assets: Vec<Asset>,
-}
-
-#[derive(Deserialize)]
-struct Asset {
-    name: String,
-    state: String,
-    browser_download_url: String,
-    #[serde(default)]
-    size: u64,
-}
-
-fn http_client() -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
-        .user_agent(concat!("Runner/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(10 * 60))
-        .build()
-        .context("create update client")
-}
-
-fn fetch_release(client: &reqwest::blocking::Client, url: &str) -> Result<Release> {
-    client
-        .get(url)
-        .timeout(Duration::from_secs(20))
-        .header("Accept", "application/vnd.github+json")
-        .send()?
-        .error_for_status()?
-        .json()
-        .context("read release")
-}
-
-fn verify_file(path: &Path, encoded_signature: &str, public_key: &str) -> Result<()> {
-    let signature = base64::engine::general_purpose::STANDARD.decode(encoded_signature.trim())?;
-    let signature = minisign_verify::Signature::decode(std::str::from_utf8(&signature)?)?;
-    let key = minisign_verify::PublicKey::decode(public_key)?;
-    key.verify(&fs::read(path)?, &signature, true)
-        .context("verify update signature")
-}
-
 fn verify_staged(
     client: &reqwest::blocking::Client,
     path: &Path,
@@ -500,7 +460,7 @@ fn verify_staged(
             .context("fetch update signature")
     })()
     .map_err(|error| Failure::new(UpdateStep::Verify, error))?;
-    let result = verify_file(path, &signature, public_key);
+    let result = verify_file(path, &candidate.name, &signature, public_key);
     if result.is_err() {
         let _ = fs::remove_file(path);
     }
@@ -597,7 +557,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let candidate = Candidate {
             info: UpdateInfo::new("0.19.5"),
-            name: "Runner_0.19.5_linux-x64.tar.gz".into(),
+            name: "Runner-GT_0.19.5_linux-x64.tar.gz".into(),
             installer_url: "http://127.0.0.1:0/package".into(),
             sig_url: Some("http://127.0.0.1:0/signature".into()),
             size: 44,
@@ -712,7 +672,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let candidate = Candidate {
             info: UpdateInfo::new("0.19.5"),
-            name: "Runner_0.19.5_linux-x64.tar.gz".into(),
+            name: "Runner-GT_0.19.5_linux-x64.tar.gz".into(),
             installer_url: "http://127.0.0.1:0/package".into(),
             sig_url: Some("http://127.0.0.1:0/signature".into()),
             size: 44,
@@ -735,23 +695,23 @@ mod tests {
         assert_eq!(
             release_urls(Some("nightly")),
             (
-                "https://api.github.com/repos/yicheng47/runner/releases/tags/nightly",
-                "https://github.com/yicheng47/runner/releases/tag/nightly",
+                "https://github.com/NewNoob2002/runner/releases/download/nightly/runner-gt.json",
+                "https://github.com/NewNoob2002/runner/releases/tag/nightly",
             )
         );
         assert_eq!(release_urls(None), release_urls(Some("nightly")));
         assert_eq!(
             release_urls(Some("preview-nightly")),
             (
-                "https://api.github.com/repos/yicheng47/runner/releases/tags/preview-nightly",
-                "https://github.com/yicheng47/runner/releases/tag/preview-nightly",
+                "https://github.com/NewNoob2002/runner/releases/download/preview-nightly/runner-gt.json",
+                "https://github.com/NewNoob2002/runner/releases/tag/preview-nightly",
             )
         );
         assert_eq!(
             release_urls(Some("production")),
             (
-                "https://api.github.com/repos/yicheng47/runner/releases/latest",
-                "https://github.com/yicheng47/runner/releases/latest",
+                "https://github.com/NewNoob2002/runner/releases/latest/download/runner-gt.json",
+                "https://github.com/NewNoob2002/runner/releases/latest",
             )
         );
     }

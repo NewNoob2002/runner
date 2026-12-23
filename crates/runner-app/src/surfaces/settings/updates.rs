@@ -9,7 +9,7 @@ use gpui::{
 use runner_app::ui::{
     Button, ButtonSize, ButtonVariant, PaneHeader, SettingsCard, SettingsRow, Toggle,
 };
-use runner_app::updater::{UpdateState, Updater, UPDATES_ENABLED};
+use runner_app::updater::{updates_enabled, UpdateState, Updater};
 
 use crate::app_store::AppStore;
 use crate::surfaces::update_ui::{run_update_action, working_note, UpdateAction};
@@ -146,7 +146,12 @@ fn progress_caption(received: u64, total: u64) -> String {
 
 fn up_to_date_status(facts: &HeroFacts) -> String {
     if facts.turned_off {
-        return crate::i18n::text("ui.updates_are_turned_off_in_this_build").into();
+        return crate::i18n::text(if cfg!(any(windows, target_os = "linux")) {
+            "ui.gt_update_key_missing"
+        } else {
+            "ui.updates_are_turned_off_in_this_build"
+        })
+        .into();
     }
     if !facts.controls_available {
         return crate::i18n::text("ui.update_controls_are_available_in_bundled_builds").into();
@@ -389,7 +394,7 @@ impl Render for UpdatesPane {
                 updater.state().clone(),
                 HeroFacts {
                     controls_available: available,
-                    turned_off: !UPDATES_ENABLED && !updater.is_preview(),
+                    turned_off: !updates_enabled() && !updater.is_preview(),
                     compares_versions: updater.is_preview()
                         || cfg!(target_os = "macos")
                         || option_env!("RUNNER_BUILD_STAMP").is_some(),
@@ -597,7 +602,11 @@ mod tests {
         );
         assert_eq!(
             content.status,
-            "Automatic updates are turned off in Runner GT."
+            if cfg!(any(windows, target_os = "linux")) {
+                "Updates disabled. This build has no valid Runner GT public key."
+            } else {
+                "Automatic updates are turned off in Runner GT."
+            }
         );
         assert!(content.buttons[0].disabled);
     }
