@@ -1785,3 +1785,113 @@ fn files_index_skips_per_file_stats_on_clean_tree_while_preserving_edge_cases_16
     assert!(!paths2.contains(&"tracked_03.txt".to_owned()));
     assert!(paths2.contains(&"tracked_04.txt".to_owned()));
 }
+
+#[cfg(unix)]
+#[test]
+fn prepare_watch_and_initial_status_avoid_duplicate_rev_parse_and_status_1631() {
+    let fixture = repo();
+    let root = fixture.path().to_path_buf();
+    let (wrapper, files, mut rx) = wrapped_git();
+
+    // 1. Cold `files.watch` + immediate `files.status` (as `FilesView::sync_watch` does).
+    files.watch(1, root.clone()).unwrap();
+    let status = files.status(&root).unwrap();
+    let first_event = status_of(&next_event(&mut rx, &root, FILES_STATUS_EVENT));
+    assert_eq!(status, first_event);
+
+    let cold_log = std::fs::read_to_string(wrapper.path().join("runs")).unwrap_or_default();
+    let cold_rev_parse = cold_log
+        .lines()
+        .filter(|line| line.contains("rev-parse"))
+        .count();
+    let cold_status = cold_log
+        .lines()
+        .filter(|line| line.contains(" status "))
+        .count();
+    assert_eq!(
+        cold_rev_parse, 1,
+        "prepare_watch must pass RepoPaths into RootWatch without a second rev-parse:\n{cold_log}"
+    );
+    // On macOS/Windows `watch` + `status` share 1 single `git status` run; on Linux
+    // cold start runs 1 pre-watch ignored-folder probe + 1 shared post-watch status (2 total,
+    // never 3 from `files.status` racing ahead).
+    let expected_cold_status = if cfg!(target_os = "linux") { 2 } else { 1 };
+    assert_eq!(
+        cold_status, expected_cold_status,
+        "initial files_status must share RootWatch's initial status:\n{cold_log}"
+    );
+
+    // 2. Unwatch and re-watch (warm StatusCache): even on Linux, cached ignored dirs
+    // avoid the pre-watch status probe, so `watch` + `status` runs 1 rev-parse and 1 status.
+    files.unwatch(1, &root);
+    std::fs::write(wrapper.path().join("runs"), "").unwrap();
+
+    files.watch(1, root.clone()).unwrap();
+    let warm_status = files.status(&root).unwrap();
+    let warm_event = status_of(&next_event(&mut rx, &root, FILES_STATUS_EVENT));
+    assert_eq!(warm_status, warm_event);
+
+    let warm_log = std::fs::read_to_string(wrapper.path().join("runs")).unwrap_or_default();
+    let warm_rev_parse = warm_log
+        .lines()
+        .filter(|line| line.contains("rev-parse"))
+        .count();
+    let warm_status_runs = warm_log
+        .lines()
+        .filter(|line| line.contains(" status "))
+        .count();
+    assert_eq!(
+        warm_rev_parse, 1,
+        "warm re-watch must run rev-parse once:\n{warm_log}"
+    );
+    assert_eq!(
+        warm_status_runs, 1,
+        "warm re-watch + files_status must share a single git status:\n{warm_log}"
+    );
+
+    // 3. A subsequent explicit `files.status` (e.g. Refresh) still runs a fresh `git status`.
+    let before = runs(wrapper.path());
+    let _ = files.status(&root).unwrap();
+    assert_eq!(runs(wrapper.path()) - before, 1);
+}
+
+#[test]
+fn status_runs_waits_for_watch_initial_and_shares_single_run_1631() {
+    let runs = Arc::new(super::StatusRuns::default());
+    let root = Path::new("/watch-initial-shared");
+    let mut guard = runs.begin_watch_start(root);
+
+    let caller = {
+        let runs = runs.clone();
+        std::thread::spawn(move || {
+            runs.run(root, super::StatusSince::Running, || {
+                panic!("files_status must wait for and share the watcher's initial run")
+            })
+        })
+    };
+
+    // Give the caller a moment to enter wait_for_watch_start or let it arrive after
+    // run_watch_initial completes — BOTH timings must run the closure exactly once!
+    let exec_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let exec_count_c = exec_count.clone();
+    let watch_res = runs
+        .run_watch_initial(root, Some(&mut guard), move || {
+            exec_count_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(marked("initial"))
+        })
+        .unwrap();
+    assert_eq!(watch_res, marked("initial"));
+    assert_eq!(caller.join().unwrap().unwrap(), marked("initial"));
+    assert_eq!(exec_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // A second caller after initial was claimed must run fresh.
+    let next = runs
+        .run(root, super::StatusSince::Running, || {
+            exec_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(marked("refresh"))
+        })
+        .unwrap();
+    assert_eq!(next, marked("refresh"));
+    assert_eq!(exec_count.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(runs.roots.lock().unwrap().is_empty());
+}

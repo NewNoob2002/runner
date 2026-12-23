@@ -43,11 +43,16 @@ fn remember(cache: &StatusCache, root: &Path, status: &GitStatus) {
 }
 
 /// Which run of `git status` a caller can use.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum StatusSince {
-    /// The one running now, if any: a view asking for the status, which the
-    /// root's watcher corrects if something changes after that run began.
+    /// The one running now (or a watcher's starting initial status), if any:
+    /// a view asking for the status, which the root's watcher corrects if
+    /// something changes after that run began.
     Running,
+    /// Linux pre-watch ignored-folder probe: shares an in-flight run without
+    /// waiting on `watch_starting` (which belongs to this same watcher).
+    #[cfg(target_os = "linux")]
+    PreWatch,
     /// One that starts after this call, so it sees every change made before
     /// it, as the watcher needs.
     Now,
@@ -69,13 +74,85 @@ struct RootRuns {
     finished: u64,
     running: bool,
     waiting: usize,
+    /// Newly spawned watchers for this root that have not yet started their
+    /// initial post-watch `git status` run.
+    watch_starting: usize,
+    /// Incremented whenever the watcher observes a filesystem/git event or
+    /// stops, preventing a stale initial status from being claimed after disk
+    /// changes began.
+    watch_event_epoch: u64,
+    /// One-shot initial `git status` result from a newly spawned watcher when
+    /// it completed before the subscriber's immediate `files_status` arrived.
+    unclaimed_watch_initial: Option<std::result::Result<Arc<GitStatus>, String>>,
     /// The latest finished run's result, kept only for those waiting.
     last: Option<std::result::Result<Arc<GitStatus>, String>>,
 }
 
+impl RootRuns {
+    fn is_idle(&self) -> bool {
+        !self.running
+            && self.waiting == 0
+            && self.watch_starting == 0
+            && self.unclaimed_watch_initial.is_none()
+    }
+}
+
+/// Keeps `watch_starting` balanced if a watcher exits before running its
+/// initial status.
+pub(super) struct WatchStartGuard {
+    runs: Arc<StatusRuns>,
+    root: PathBuf,
+    active: bool,
+}
+
+impl Drop for WatchStartGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let mut roots = self.runs.roots.lock().unwrap();
+        if let Some(state) = roots.get_mut(&self.root) {
+            state.watch_starting = state.watch_starting.saturating_sub(1);
+            if state.is_idle() {
+                roots.remove(&self.root);
+            }
+        }
+        self.runs.finished.notify_all();
+    }
+}
+
 impl StatusRuns {
-    fn cached(&self, root: &Path) -> Option<Arc<GitStatus>> {
+    pub(super) fn cached(&self, root: &Path) -> Option<Arc<GitStatus>> {
         self.cache.lock().unwrap().get(root).cloned()
+    }
+
+    /// Marks that a newly spawned watcher for `root` is installing watches and
+    /// about to run its initial `git status`, so an immediate `files_status`
+    /// shares that run instead of launching a duplicate before watches are up.
+    pub(super) fn begin_watch_start(self: &Arc<Self>, root: &Path) -> WatchStartGuard {
+        let mut roots = self.roots.lock().unwrap();
+        let state = roots.entry(root.to_path_buf()).or_default();
+        state.watch_starting += 1;
+        state.unclaimed_watch_initial = None;
+        WatchStartGuard {
+            runs: Arc::clone(self),
+            root: root.to_path_buf(),
+            active: true,
+        }
+    }
+
+    /// Discards any unclaimed initial watcher status once disk/git changes
+    /// arrive or the watcher stops.
+    pub(super) fn invalidate_watch_initial(&self, root: &Path) {
+        let mut roots = self.roots.lock().unwrap();
+        if let Some(state) = roots.get_mut(root) {
+            state.watch_event_epoch = state.watch_event_epoch.wrapping_add(1);
+            state.unclaimed_watch_initial = None;
+            if state.is_idle() {
+                roots.remove(root);
+            }
+        }
     }
 
     /// Runs `run`, or shares a run per `since`, and remembers what it finds.
@@ -85,10 +162,61 @@ impl StatusRuns {
         since: StatusSince,
         run: impl FnOnce() -> Result<GitStatus>,
     ) -> Result<GitStatus> {
+        self.run_inner(root, since, None, false, run)
+    }
+
+    /// Runs a watcher's initial post-watch `git status`, atomically clearing
+    /// its [`WatchStartGuard`] as the run begins or queues so any waiting
+    /// `files_status` shares the single run.
+    pub(super) fn run_watch_initial(
+        &self,
+        root: &Path,
+        guard: Option<&mut WatchStartGuard>,
+        run: impl FnOnce() -> Result<GitStatus>,
+    ) -> Result<GitStatus> {
+        self.run_inner(root, StatusSince::Now, guard, true, run)
+    }
+
+    fn run_inner(
+        &self,
+        root: &Path,
+        since: StatusSince,
+        watch_guard: Option<&mut WatchStartGuard>,
+        is_watch_initial: bool,
+        run: impl FnOnce() -> Result<GitStatus>,
+    ) -> Result<GitStatus> {
         let mut roots = self.roots.lock().unwrap();
+        if since == StatusSince::Running {
+            while roots.get(root).is_some_and(|s| s.watch_starting > 0) {
+                roots = self.finished.wait(roots).unwrap();
+            }
+            if let Some(state) = roots.get_mut(root)
+                && !state.running
+                && let Some(result) = state.unclaimed_watch_initial.take()
+            {
+                if state.is_idle() {
+                    roots.remove(root);
+                }
+                return result.map(Arc::unwrap_or_clone).map_err(Error::msg);
+            }
+        }
         let state = roots.entry(root.to_path_buf()).or_default();
+        let mut notify_disarmed = if let Some(guard) = watch_guard
+            && guard.active
+        {
+            guard.active = false;
+            state.watch_starting = state.watch_starting.saturating_sub(1);
+            true
+        } else {
+            false
+        };
+        if since == StatusSince::Now {
+            state.unclaimed_watch_initial = None;
+        }
         let wanted = match since {
             StatusSince::Running if state.running => state.started,
+            #[cfg(target_os = "linux")]
+            StatusSince::PreWatch if state.running => state.started,
             _ => state.started + 1,
         };
         state.waiting += 1;
@@ -101,7 +229,7 @@ impl StatusRuns {
                 let result = state.last.clone().expect("finished while waited for");
                 if state.waiting == 0 {
                     state.last = None;
-                    if !state.running {
+                    if state.is_idle() {
                         roots.remove(root);
                     }
                 }
@@ -111,12 +239,18 @@ impl StatusRuns {
                 state.running = true;
                 state.started += 1;
                 state.waiting -= 1;
+                let event_epoch_at_start = state.watch_event_epoch;
                 let mut finish = FinishRun {
                     runs: self,
                     root,
                     number: state.started,
+                    record_unclaimed_initial: is_watch_initial,
+                    event_epoch_at_start,
                     result: None,
                 };
+                if std::mem::take(&mut notify_disarmed) {
+                    self.finished.notify_all();
+                }
                 drop(roots);
                 let result = run()
                     .map(|status| {
@@ -128,6 +262,9 @@ impl StatusRuns {
                 drop(finish);
                 return result.map(Arc::unwrap_or_clone).map_err(Error::msg);
             }
+            if std::mem::take(&mut notify_disarmed) {
+                self.finished.notify_all();
+            }
             roots = self.finished.wait(roots).unwrap();
         }
     }
@@ -138,6 +275,8 @@ struct FinishRun<'a> {
     runs: &'a StatusRuns,
     root: &'a Path,
     number: u64,
+    record_unclaimed_initial: bool,
+    event_epoch_at_start: u64,
     result: Option<std::result::Result<Arc<GitStatus>, String>>,
 }
 
@@ -149,11 +288,17 @@ impl Drop for FinishRun<'_> {
             .expect("a running root keeps its entry");
         state.running = false;
         state.finished = self.number;
-        if state.waiting == 0 {
+        let ended_early = || Err("git status ended early".to_owned());
+        let outcome = self.result.take().unwrap_or_else(ended_early);
+        if state.waiting > 0 {
+            state.last = Some(outcome);
+        } else if self.record_unclaimed_initial
+            && state.watch_event_epoch == self.event_epoch_at_start
+            && outcome.is_ok()
+        {
+            state.unclaimed_watch_initial = Some(outcome);
+        } else if state.is_idle() {
             roots.remove(self.root);
-        } else {
-            let ended_early = || Err("git status ended early".to_owned());
-            state.last = Some(self.result.take().unwrap_or_else(ended_early));
         }
         self.runs.finished.notify_all();
     }
@@ -224,6 +369,7 @@ fn record_wsl_lru_entry(
 pub struct PreparedWatch {
     git: Option<Git>,
     root_canonical: PathBuf,
+    repo: Option<git::RepoPaths>,
     checkout_top: Option<PathBuf>,
     wsl_distro: Option<String>,
     wsl_dormant: bool,
@@ -641,6 +787,7 @@ impl FilesService {
                 return Ok(PreparedWatch {
                     git,
                     root_canonical: root.to_path_buf(),
+                    repo: None,
                     checkout_top: None,
                     wsl_distro: Some(distro.clone()),
                     wsl_dormant: true,
@@ -661,20 +808,20 @@ impl FilesService {
                 .canonicalize()
                 .unwrap_or_else(|_| root_owned.clone());
             let git = git_lookup.find_for(&root_owned);
-            let checkout_top = match git.as_ref() {
+            let repo = match git.as_ref() {
                 Some(git) => git
                     .with_timeout(op_deadline.saturating_duration_since(std::time::Instant::now()))
-                    .try_rev_parse(&root_owned)?
-                    .map(|repo| repo.top),
+                    .try_rev_parse(&root_owned)?,
                 None => None,
-            }
-            .or_else(|| {
+            };
+            let checkout_top = repo.as_ref().map(|repo| repo.top.clone()).or_else(|| {
                 git::checkout_top(&root_canonical)
                     .map(|(top, _)| runner_core::app_paths::normalize_checkout_path(&top))
             });
             Ok(PreparedWatch {
                 git,
                 root_canonical,
+                repo,
                 checkout_top,
                 wsl_distro,
                 wsl_dormant: false,
@@ -692,9 +839,12 @@ impl FilesService {
             return Ok(());
         }
         let checkout_top = Arc::new(Mutex::new(prepared.checkout_top.clone()));
+        let watch_start = (prepared.repo.is_some() && !prepared.wsl_dormant)
+            .then(|| self.status_runs.begin_watch_start(&root));
         let watch = watch::RootWatch::spawn(
             root.clone(),
             prepared,
+            watch_start,
             Arc::clone(&checkout_top),
             self.events.clone(),
             self.status_runs.clone(),
@@ -713,48 +863,66 @@ impl FilesService {
     }
 
     pub fn unwatch(&self, client: u64, root: &Path) {
-        let mut watches = self.watches.lock().unwrap();
-        let Some(watched) = watches.get_mut(root) else {
-            return;
+        let removed_watch = {
+            let mut watches = self.watches.lock().unwrap();
+            let Some(watched) = watches.get_mut(root) else {
+                return;
+            };
+            if let Some(count) = watched.subscribers.get_mut(&client) {
+                *count -= 1;
+                if *count == 0 {
+                    watched.subscribers.remove(&client);
+                }
+            }
+            if watched.subscribers.is_empty() {
+                watches.remove(root);
+                if let Some(key) = wsl_lru_key(root)
+                    && !watches
+                        .keys()
+                        .any(|other| wsl_lru_key(other).as_ref() == Some(&key))
+                {
+                    self.wsl_watched_lru.lock().unwrap().remove(&key);
+                }
+                true
+            } else {
+                false
+            }
         };
-        if let Some(count) = watched.subscribers.get_mut(&client) {
-            *count -= 1;
-            if *count == 0 {
-                watched.subscribers.remove(&client);
-            }
-        }
-        if watched.subscribers.is_empty() {
-            watches.remove(root);
-            if let Some(key) = wsl_lru_key(root)
-                && !watches
-                    .keys()
-                    .any(|other| wsl_lru_key(other).as_ref() == Some(&key))
-            {
-                self.wsl_watched_lru.lock().unwrap().remove(&key);
-            }
+        if removed_watch {
+            self.status_runs.invalidate_watch_initial(root);
         }
     }
 
     /// Releases every watch a disconnected client held.
     pub fn client_gone(&self, client: u64) {
-        let mut removed = Vec::new();
+        let mut removed_wsl = Vec::new();
+        let mut removed_roots = Vec::new();
         let mut watches = self.watches.lock().unwrap();
         watches.retain(|root, watched| {
             watched.subscribers.remove(&client);
             let keep = !watched.subscribers.is_empty();
-            if !keep && let Some(key) = wsl_lru_key(root) {
-                removed.push(key);
+            if !keep {
+                removed_roots.push(root.clone());
+                if let Some(key) = wsl_lru_key(root) {
+                    removed_wsl.push(key);
+                }
             }
             keep
         });
-        if !removed.is_empty() {
-            let active_keys: std::collections::HashSet<PathBuf> = watches
-                .keys()
-                .filter_map(|other| wsl_lru_key(other))
-                .collect();
-            drop(watches);
+        let active_keys: Option<std::collections::HashSet<PathBuf>> = (!removed_wsl.is_empty())
+            .then(|| {
+                watches
+                    .keys()
+                    .filter_map(|other| wsl_lru_key(other))
+                    .collect()
+            });
+        drop(watches);
+        for root in &removed_roots {
+            self.status_runs.invalidate_watch_initial(root);
+        }
+        if let Some(active_keys) = active_keys {
             let mut lru = self.wsl_watched_lru.lock().unwrap();
-            for key in removed {
+            for key in removed_wsl {
                 if !active_keys.contains(&key) {
                     lru.remove(&key);
                 }
