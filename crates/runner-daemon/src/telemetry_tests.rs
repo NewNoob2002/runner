@@ -204,6 +204,40 @@ fn unstamped_dev_build_never_sends_to_production_and_reports_dev_build() {
 }
 
 #[test]
+fn stamped_build_with_default_config_never_sends_when_heartbeat_disabled() {
+    const { assert!(!HEARTBEAT_ENABLED) };
+    let server = MockServer::start_many("204 No Content", Duration::ZERO, 1);
+    let mut core = test_core();
+    crate::db::mark_onboarding_completed(&core.db).unwrap();
+    core.runtime_discovery.write().unwrap().checking = false;
+    core.telemetry = Arc::new(TelemetryService::with_config(TelemetryConfig {
+        dev_build: false,
+        endpoint: server.endpoint.clone(),
+        build_stamp: "20261223.0900".into(),
+        channel: "production".into(),
+        env: TelemetryEnvSource::Fixed(BTreeMap::from([
+            ("DO_NOT_TRACK".into(), "0".into()),
+            ("RUNNER_TELEMETRY".into(), "1".into()),
+            ("RUNNER_HEARTBEAT_TEST_URL".into(), server.endpoint.clone()),
+        ])),
+        ..TelemetryConfig::default()
+    }));
+
+    core.telemetry.start_scheduler(core.clone());
+    assert!(!core.telemetry.scheduler_started.load(Ordering::Acquire));
+    assert_eq!(
+        core.telemetry.try_send_once(&core, Utc::now()),
+        SendOutcome::SkippedNetworkDisabled
+    );
+    assert_eq!(core.telemetry.send_target(), None);
+    assert!(server.rx.try_recv().is_err());
+    assert_eq!(
+        app_state_get(&core.db.get().unwrap(), TELEMETRY_LAST_SENT_AT_KEY).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn env_overrides_lock_telemetry_off_without_creating_install_id() {
     for (key, value, expected) in [
         ("DO_NOT_TRACK", "1", "DO_NOT_TRACK=1"),
@@ -695,6 +729,7 @@ fn loopback_test_url_bypasses_configured_proxy_while_non_loopback_uses_proxy() {
             "RUNNER_HEARTBEAT_TEST_URL".into(),
             loopback_server.endpoint.clone(),
         )])),
+        network_enabled: true,
         ..TelemetryConfig::default()
     }));
 
@@ -1076,6 +1111,7 @@ fn dev_build_test_url_requires_parsed_loopback_destination() {
             "RUNNER_HEARTBEAT_TEST_URL".into(),
             server.endpoint.clone(),
         )])),
+        network_enabled: true,
         ..TelemetryConfig::default()
     }));
 
@@ -1118,6 +1154,7 @@ fn dev_build_test_url_requires_parsed_loopback_destination() {
                 "RUNNER_HEARTBEAT_TEST_URL".into(),
                 rejected.into(),
             )])),
+            network_enabled: true,
             ..TelemetryConfig::default()
         });
         assert_eq!(

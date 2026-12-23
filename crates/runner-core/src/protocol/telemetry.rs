@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+/// Heartbeat pings target upstream's endpoint, so Runner GT disables them at compile time.
+pub const HEARTBEAT_ENABLED: bool = false;
 pub const DEFAULT_HEARTBEAT_ENDPOINT: &str = "https://runnersh.dev/api/heartbeat";
 pub const PRIVACY_GUIDE_URL_EN: &str = "https://runnersh.dev/docs/guides/privacy/";
 pub const PRIVACY_GUIDE_URL_ZH: &str = "https://runnersh.dev/zh-CN/docs/guides/privacy/";

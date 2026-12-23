@@ -21,7 +21,7 @@ use runner_core::protocol::runtime::{
 };
 use runner_core::protocol::{
     runtime_metadata, Runtime, RuntimeTaskKind, RuntimeUpdateState, RuntimeUpdateTask,
-    TelemetryStatus,
+    TelemetryStatus, HEARTBEAT_ENABLED,
 };
 
 use crate::app_settings::AppSettings;
@@ -35,7 +35,6 @@ pub(crate) struct SetupFinishResult {
     pub(crate) telemetry: Option<TelemetryStatus>,
 }
 
-#[derive(Default)]
 pub(crate) struct SetupState {
     pub(crate) open: bool,
     pub(crate) create_starter_crew: Option<bool>,
@@ -50,6 +49,7 @@ pub(crate) struct SetupState {
     pub(crate) scroll: gpui::ScrollHandle,
     pub(crate) agents_scroll: gpui::ScrollHandle,
     agents_scrollbar: Option<Entity<Scrollbar>>,
+    pub(crate) heartbeat_enabled: bool,
     telemetry_loading: bool,
     telemetry_loaded_once: bool,
     telemetry_rev: u64,
@@ -57,6 +57,34 @@ pub(crate) struct SetupState {
     telemetry_write_waiters: Vec<oneshot::Sender<()>>,
     generation: u64,
     loaded_once: bool,
+}
+
+impl Default for SetupState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            create_starter_crew: None,
+            telemetry_desired: None,
+            more_agents: false,
+            rechecking: false,
+            loading: false,
+            finishing: false,
+            status: None,
+            catalog: Vec::new(),
+            proposal: None,
+            scroll: gpui::ScrollHandle::default(),
+            agents_scroll: gpui::ScrollHandle::default(),
+            agents_scrollbar: None,
+            heartbeat_enabled: HEARTBEAT_ENABLED,
+            telemetry_loading: false,
+            telemetry_loaded_once: false,
+            telemetry_rev: 0,
+            telemetry_write_in_flight: None,
+            telemetry_write_waiters: Vec::new(),
+            generation: 0,
+            loaded_once: false,
+        }
+    }
 }
 
 pub(crate) fn partition_setup_runtimes(
@@ -313,7 +341,8 @@ impl SetupState {
     }
 
     pub(crate) fn telemetry_checked(&self, telemetry: Option<&TelemetryStatus>) -> bool {
-        if telemetry.is_some_and(|status| status.env_override.is_some()) {
+        if !self.heartbeat_enabled || telemetry.is_some_and(|status| status.env_override.is_some())
+        {
             return false;
         }
         self.telemetry_desired
@@ -331,7 +360,7 @@ impl SetupState {
         store: &Entity<AppStore>,
         cx: &mut Context<NativeRoot>,
     ) {
-        if self.finishing {
+        if self.finishing || !self.heartbeat_enabled {
             return;
         }
         let Some(telemetry) = store.read(cx).telemetry.clone() else {
@@ -347,7 +376,7 @@ impl SetupState {
     }
 
     fn pump_telemetry_write(&mut self, store: &Entity<AppStore>, cx: &mut Context<NativeRoot>) {
-        if self.telemetry_write_in_flight.is_some() || self.finishing {
+        if !self.heartbeat_enabled || self.telemetry_write_in_flight.is_some() || self.finishing {
             return;
         }
         let Some((rev, written)) = self.telemetry_desired else {
@@ -387,7 +416,7 @@ impl SetupState {
     }
 
     fn load_telemetry_async(&mut self, store: &Entity<AppStore>, cx: &mut Context<NativeRoot>) {
-        if self.telemetry_loading {
+        if !self.heartbeat_enabled || self.telemetry_loading {
             return;
         }
         self.telemetry_loading = true;
@@ -509,6 +538,7 @@ impl SetupState {
             let store = store.read(cx);
             (store.client.clone(), starter_crew_args(&store.settings))
         };
+        let heartbeat_enabled = self.heartbeat_enabled;
         let task = cx.background_spawn(async move {
             let (status, catalog) = match prefetched {
                 Some(pair) => pair,
@@ -518,7 +548,11 @@ impl SetupState {
                 ),
             };
             let proposal = core.onboarding_starter_crew_proposal(args).ok();
-            let telemetry = core.telemetry_status().ok();
+            let telemetry = if heartbeat_enabled {
+                core.telemetry_status().ok()
+            } else {
+                None
+            };
             (status, catalog, proposal, telemetry)
         });
         cx.spawn(async move |weak, cx| {
@@ -690,7 +724,8 @@ impl SetupState {
     ) -> AnyElement {
         if !self.loaded_once && !self.loading {
             self.refresh(store, cx);
-        } else if !self.telemetry_loaded_once
+        } else if self.heartbeat_enabled
+            && !self.telemetry_loaded_once
             && !self.telemetry_loading
             && store.read(cx).telemetry.is_none()
         {
@@ -1651,6 +1686,52 @@ impl SetupState {
         finishing: bool,
         root_weak: WeakEntity<NativeRoot>,
     ) -> AnyElement {
+        if !self.heartbeat_enabled {
+            return div()
+                .debug_selector(|| "SETUP_TELEMETRY_STRIP".into())
+                .w_full()
+                .pt(rems(8. / 16.))
+                .border_t_1()
+                .border_color(theme::border())
+                .flex()
+                .items_start()
+                .gap(rems(10. / 16.))
+                .child(
+                    svg()
+                        .flex_none()
+                        .mt(rems(1. / 16.))
+                        .path("shield-check.svg")
+                        .size(rems(14. / 16.))
+                        .text_color(theme::muted()),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "SETUP_TELEMETRY_DISABLED_NOTICE".into())
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(rems(2. / 16.))
+                        .child(
+                            div()
+                                .text_size(rems(12.5 / 16.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text())
+                                .child(crate::i18n::text("onboarding.telemetry_disabled_label")),
+                        )
+                        .child(
+                            div()
+                                .whitespace_normal()
+                                .text_size(rems(11.5 / 16.))
+                                .line_height(rems(1.))
+                                .text_color(theme::muted())
+                                .child(crate::i18n::text(
+                                    "onboarding.telemetry_disabled_description",
+                                )),
+                        ),
+                )
+                .into_any_element();
+        }
         let loaded = telemetry.is_some();
         let env_override = telemetry.and_then(|status| status.env_override.clone());
         let locked = env_override.is_some();
