@@ -1714,7 +1714,7 @@ fn setup_telemetry_checkbox_defaults_checked_and_syncs_opt_out_to_privacy_pane(
 ) {
     let temp = tempfile::tempdir().unwrap();
     let (store, handle, mut visual) = open_test_root(&temp, cx, |root, _| {
-        root.setup.heartbeat_enabled = true;
+        root.setup.heartbeat_override = Some(true);
         root.setup.status = Some(runtime_status(true, Vec::new()));
         root.setup.proposal = Some(two_slot_proposal());
     });
@@ -1783,7 +1783,7 @@ fn setup_telemetry_opt_out_persists_before_onboarding_complete_on_immediate_fini
 ) {
     let temp = tempfile::tempdir().unwrap();
     let (store, handle, mut visual) = open_test_root(&temp, cx, |root, _| {
-        root.setup.heartbeat_enabled = true;
+        root.setup.heartbeat_override = Some(true);
         root.setup.status = Some(runtime_status(true, Vec::new()));
         root.setup.proposal = Some(two_slot_proposal());
         root.setup.set_telemetry_desired(false);
@@ -1830,7 +1830,7 @@ fn setup_telemetry_checkbox_locks_when_env_override_is_active(cx: &mut TestAppCo
             window,
             cx,
         );
-        root.setup.heartbeat_enabled = true;
+        root.setup.heartbeat_override = Some(true);
         root.setup.loaded_once = true;
         root.setup.catalog = test_catalog();
         root.setup.status = Some(runtime_status(true, Vec::new()));
@@ -1925,7 +1925,7 @@ fn setup_overlapping_telemetry_clicks_and_skip_persists_final_opt_out_with_zero_
             window,
             cx,
         );
-        root.setup.heartbeat_enabled = true;
+        root.setup.heartbeat_override = Some(true);
         root.setup.loaded_once = true;
         root.setup.catalog = test_catalog();
         root.setup.status = Some(runtime_status(true, Vec::new()));
@@ -2008,7 +2008,7 @@ fn setup_three_queued_telemetry_clicks_without_finish_persists_final_opt_out(
 ) {
     let temp = tempfile::tempdir().unwrap();
     let (store, handle, mut visual) = open_test_root(&temp, cx, |root, _| {
-        root.setup.heartbeat_enabled = true;
+        root.setup.heartbeat_override = Some(true);
         root.setup.status = Some(runtime_status(true, Vec::new()));
         root.setup.proposal = Some(two_slot_proposal());
     });
@@ -2052,7 +2052,7 @@ fn setup_acknowledged_toggle_then_external_opt_out_and_skip_preserves_external_o
 ) {
     let temp = tempfile::tempdir().unwrap();
     let (store, handle, mut visual) = open_test_root(&temp, cx, |root, _| {
-        root.setup.heartbeat_enabled = true;
+        root.setup.heartbeat_override = Some(true);
         root.setup.status = Some(runtime_status(true, Vec::new()));
         root.setup.proposal = Some(two_slot_proposal());
     });
@@ -2139,7 +2139,7 @@ fn setup_telemetry_checkbox_ignores_clicks_until_initial_status_loads(cx: &mut T
             window,
             cx,
         );
-        root.setup.heartbeat_enabled = true;
+        root.setup.heartbeat_override = Some(true);
         root.setup.loaded_once = true;
         root.setup.catalog = test_catalog();
         root.setup.status = Some(runtime_status(true, Vec::new()));
@@ -2226,7 +2226,7 @@ fn setup_closing_window_during_pending_opt_out_aborts_finish_without_completing_
             window,
             cx,
         );
-        root.setup.heartbeat_enabled = true;
+        root.setup.heartbeat_override = Some(true);
         root.setup.loaded_once = true;
         root.setup.catalog = test_catalog();
         root.setup.status = Some(runtime_status(true, Vec::new()));

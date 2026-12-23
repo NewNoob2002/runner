@@ -2374,7 +2374,7 @@
 "privacy.local_only_body" = "Runner never sends your prompts, source files, git history, paths, or terminal output in telemetry."
 "privacy.no_tracking_title" = "No IP addresses, accounts, or cross-app tracking"
 "privacy.no_tracking_body" = "Heartbeats are anonymous and sent over HTTPS. Our edge derives a two-letter country code in memory without logging your IP address, and Runner never includes usernames, emails, hostnames, or third-party SDKs."
-"privacy.no_tracking_body_disabled" = "Runner GT does not send heartbeats, usernames, emails, hostnames, IP addresses, or third-party tracking SDKs."
+"privacy.no_tracking_body_disabled" = "Runner GT sends no telemetry, so no usernames, emails, hostnames, or IP addresses are collected for usage statistics, and it includes no third-party tracking SDKs."
 "onboarding.telemetry_label" = "Send anonymous daily install count"
 "onboarding.telemetry_whats_sent" = "What's sent"
 "onboarding.telemetry_description" = "Version, OS, arch, random ID, and coarse feature flags. No prompts or code — Settings → Privacy."

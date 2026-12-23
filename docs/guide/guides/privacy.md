@@ -3,7 +3,7 @@
 Runner never sends your prompts, code, or session transcripts in telemetry, and reports at most one successful anonymous heartbeat per UTC calendar day so maintainers can count active installs by version, operating system, architecture, and coarse feature use.
 
 > [!NOTE]
-> Runner GT disables anonymous install heartbeats at compile time (`HEARTBEAT_ENABLED = false` in `crates/runner-core/src/protocol/telemetry.rs`). Runner GT sends no telemetry pings in any build or setting, and omits the telemetry toggle from **Settings → Privacy** and First-run Setup. The sections below describe upstream Runner's heartbeat behavior, which remains dormant in this fork.
+> Runner GT disables anonymous install heartbeats at compile time (`HEARTBEAT_ENABLED = false` in `crates/runner-core/src/protocol/telemetry.rs`). Runner GT sends no telemetry pings in any build or setting, and omits the telemetry toggle from **Settings → Privacy** and First-run Setup. The official Android app is not affected by this constant; turn telemetry off in the phone app under **Settings → Privacy**. The sections below describe upstream Runner's heartbeat behavior, which remains dormant in this fork.
 
 ## What Runner sends
 

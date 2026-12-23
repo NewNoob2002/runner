@@ -35,6 +35,7 @@ pub(crate) struct SetupFinishResult {
     pub(crate) telemetry: Option<TelemetryStatus>,
 }
 
+#[derive(Default)]
 pub(crate) struct SetupState {
     pub(crate) open: bool,
     pub(crate) create_starter_crew: Option<bool>,
@@ -49,7 +50,7 @@ pub(crate) struct SetupState {
     pub(crate) scroll: gpui::ScrollHandle,
     pub(crate) agents_scroll: gpui::ScrollHandle,
     agents_scrollbar: Option<Entity<Scrollbar>>,
-    pub(crate) heartbeat_enabled: bool,
+    heartbeat_override: Option<bool>,
     telemetry_loading: bool,
     telemetry_loaded_once: bool,
     telemetry_rev: u64,
@@ -59,31 +60,9 @@ pub(crate) struct SetupState {
     loaded_once: bool,
 }
 
-impl Default for SetupState {
-    fn default() -> Self {
-        Self {
-            open: false,
-            create_starter_crew: None,
-            telemetry_desired: None,
-            more_agents: false,
-            rechecking: false,
-            loading: false,
-            finishing: false,
-            status: None,
-            catalog: Vec::new(),
-            proposal: None,
-            scroll: gpui::ScrollHandle::default(),
-            agents_scroll: gpui::ScrollHandle::default(),
-            agents_scrollbar: None,
-            heartbeat_enabled: HEARTBEAT_ENABLED,
-            telemetry_loading: false,
-            telemetry_loaded_once: false,
-            telemetry_rev: 0,
-            telemetry_write_in_flight: None,
-            telemetry_write_waiters: Vec::new(),
-            generation: 0,
-            loaded_once: false,
-        }
+impl SetupState {
+    fn heartbeat_enabled(&self) -> bool {
+        self.heartbeat_override.unwrap_or(HEARTBEAT_ENABLED)
     }
 }
 
@@ -341,7 +320,8 @@ impl SetupState {
     }
 
     pub(crate) fn telemetry_checked(&self, telemetry: Option<&TelemetryStatus>) -> bool {
-        if !self.heartbeat_enabled || telemetry.is_some_and(|status| status.env_override.is_some())
+        if !self.heartbeat_enabled()
+            || telemetry.is_some_and(|status| status.env_override.is_some())
         {
             return false;
         }
@@ -360,7 +340,7 @@ impl SetupState {
         store: &Entity<AppStore>,
         cx: &mut Context<NativeRoot>,
     ) {
-        if self.finishing || !self.heartbeat_enabled {
+        if self.finishing || !self.heartbeat_enabled() {
             return;
         }
         let Some(telemetry) = store.read(cx).telemetry.clone() else {
@@ -376,7 +356,7 @@ impl SetupState {
     }
 
     fn pump_telemetry_write(&mut self, store: &Entity<AppStore>, cx: &mut Context<NativeRoot>) {
-        if !self.heartbeat_enabled || self.telemetry_write_in_flight.is_some() || self.finishing {
+        if !self.heartbeat_enabled() || self.telemetry_write_in_flight.is_some() || self.finishing {
             return;
         }
         let Some((rev, written)) = self.telemetry_desired else {
@@ -416,7 +396,7 @@ impl SetupState {
     }
 
     fn load_telemetry_async(&mut self, store: &Entity<AppStore>, cx: &mut Context<NativeRoot>) {
-        if !self.heartbeat_enabled || self.telemetry_loading {
+        if !self.heartbeat_enabled() || self.telemetry_loading {
             return;
         }
         self.telemetry_loading = true;
@@ -538,7 +518,7 @@ impl SetupState {
             let store = store.read(cx);
             (store.client.clone(), starter_crew_args(&store.settings))
         };
-        let heartbeat_enabled = self.heartbeat_enabled;
+        let heartbeat_enabled = self.heartbeat_enabled();
         let task = cx.background_spawn(async move {
             let (status, catalog) = match prefetched {
                 Some(pair) => pair,
@@ -724,7 +704,7 @@ impl SetupState {
     ) -> AnyElement {
         if !self.loaded_once && !self.loading {
             self.refresh(store, cx);
-        } else if self.heartbeat_enabled
+        } else if self.heartbeat_enabled()
             && !self.telemetry_loaded_once
             && !self.telemetry_loading
             && store.read(cx).telemetry.is_none()
@@ -1686,7 +1666,7 @@ impl SetupState {
         finishing: bool,
         root_weak: WeakEntity<NativeRoot>,
     ) -> AnyElement {
-        if !self.heartbeat_enabled {
+        if !self.heartbeat_enabled() {
             return div()
                 .debug_selector(|| "SETUP_TELEMETRY_STRIP".into())
                 .w_full()

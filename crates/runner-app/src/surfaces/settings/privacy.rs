@@ -136,7 +136,7 @@ impl PrivacyPane {
             .telemetry
             .clone()
             .unwrap_or_else(|| TelemetryStatus {
-                enabled: HEARTBEAT_ENABLED,
+                enabled: true,
                 stored_enabled: true,
                 env_override: None,
                 dev_build: runner_core::version::is_dev_build(),
@@ -168,8 +168,10 @@ impl PrivacyPane {
             .items_center()
             .gap_x(rems(8. / 16.))
             .gap_y(rems(4. / 16.))
-            .pt(rems(2. / 16.))
-            .child(
+            .pt(rems(2. / 16.));
+
+        if self.heartbeat_enabled {
+            meta_row = meta_row.child(
                 div()
                     .id("privacy-guide-link")
                     .debug_selector(|| "PRIVACY_GUIDE_LINK".into())
@@ -198,28 +200,30 @@ impl PrivacyPane {
                             .text_color(theme::accent()),
                     ),
             );
+        }
 
         if env_override.is_none() {
-            meta_row = meta_row
-                .child(
+            if self.heartbeat_enabled {
+                meta_row = meta_row.child(
                     div()
                         .text_size(theme::text_meta())
                         .text_color(theme::faint())
                         .child("·"),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "PRIVACY_STATUS_CAPTION".into())
-                        .text_size(theme::text_meta())
-                        .text_color(theme::faint())
-                        .child(if !self.heartbeat_enabled {
-                            crate::i18n::text("privacy.disabled_in_build_caption")
-                        } else if effective_enabled {
-                            crate::i18n::text("privacy.honors_dnt")
-                        } else {
-                            crate::i18n::text("privacy.paused_caption")
-                        }),
                 );
+            }
+            meta_row = meta_row.child(
+                div()
+                    .debug_selector(|| "PRIVACY_STATUS_CAPTION".into())
+                    .text_size(theme::text_meta())
+                    .text_color(theme::faint())
+                    .child(if !self.heartbeat_enabled {
+                        crate::i18n::text("privacy.disabled_in_build_caption")
+                    } else if effective_enabled {
+                        crate::i18n::text("privacy.honors_dnt")
+                    } else {
+                        crate::i18n::text("privacy.paused_caption")
+                    }),
+            );
         }
 
         div()
@@ -724,6 +728,7 @@ mod tests {
         assert!(visual
             .debug_bounds("PRIVACY_HEARTBEAT_DISABLED_NOTICE")
             .is_some());
+        assert!(visual.debug_bounds("PRIVACY_GUIDE_LINK").is_none());
         assert!(visual.debug_bounds("PRIVACY_HEARTBEAT_TOGGLE").is_none());
         assert!(visual.debug_bounds("PRIVACY_PAYLOAD_PREVIEW").is_none());
         assert!(visual.debug_bounds("PRIVACY_INSTALL_ID").is_none());

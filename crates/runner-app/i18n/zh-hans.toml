@@ -2374,7 +2374,7 @@
 "privacy.local_only_body" = "Runner 绝不会在遥测中发送你的提示词、代码文件、Git 历史、路径或终端输出。"
 "privacy.no_tracking_title" = "不记录 IP、账号或跨应用追踪"
 "privacy.no_tracking_body" = "心跳数据完全匿名并通过 HTTPS 发送。边缘节点仅在内存中推导两位国家/地区代码而不记录 IP 地址，Runner 也不包含用户名、邮箱、主机名或第三方 SDK。"
-"privacy.no_tracking_body_disabled" = "Runner GT 不会发送心跳、用户名、邮箱、主机名、IP 地址或第三方追踪 SDK。"
+"privacy.no_tracking_body_disabled" = "Runner GT 不发送遥测，因此不会为使用统计收集用户名、邮箱、主机名或 IP 地址，也不包含第三方追踪 SDK。"
 "onboarding.telemetry_label" = "发送匿名每日安装计数"
 "onboarding.telemetry_whats_sent" = "查看发送内容"
 "onboarding.telemetry_description" = "包含版本、系统、架构、随机安装 ID 与基础功能使用状态，不含提示词、代码或路径，可在「设置 → 隐私」更改。"

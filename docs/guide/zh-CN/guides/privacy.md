@@ -3,7 +3,7 @@
 Runner 绝不会在遥测中发送你的提示词、代码或会话记录，每个 UTC 日历日最多完成一次成功的匿名心跳上报，用于按版本、操作系统、架构与基础功能使用情况统计活跃安装量。
 
 > [!NOTE]
-> Runner GT 在编译期关闭了匿名安装心跳（`crates/runner-core/src/protocol/telemetry.rs` 中的 `HEARTBEAT_ENABLED = false`）。任何构建和设置下都不会发送遥测心跳，**设置 → 隐私** 与首次引导中也不再显示遥测开关。下文保留的是上游 Runner 的心跳说明，在本分支中处于停用状态。
+> Runner GT 在编译期关闭了匿名安装心跳（`crates/runner-core/src/protocol/telemetry.rs` 中的 `HEARTBEAT_ENABLED = false`）。任何构建和设置下都不会发送遥测心跳，**设置 → 隐私** 与首次引导中也不再显示遥测开关。官方 Android 应用不受此常量影响，需在手机应用的**设置 → 隐私**中关闭遥测。下文保留的是上游 Runner 的心跳说明，在本分支中处于停用状态。
 
 ## Runner 发送的内容
 
