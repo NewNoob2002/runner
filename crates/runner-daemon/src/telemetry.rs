@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, TimeDelta, Utc};
 use runner_core::protocol::telemetry::{
-    HeartbeatMeta, HeartbeatPayload, TelemetryStatus, DEFAULT_HEARTBEAT_ENDPOINT,
+    HeartbeatMeta, HeartbeatPayload, TelemetryStatus, DEFAULT_HEARTBEAT_ENDPOINT, HEARTBEAT_ENABLED,
 };
 use runner_core::remote::{LanListenerStatus, RemoteState, RouteKind, TailscaleListenerStatus};
 use runner_core::runtime::Runtime;
@@ -174,7 +174,8 @@ impl Default for TelemetryConfig {
             timeout: HEARTBEAT_TIMEOUT,
             failure_cooldown: HEARTBEAT_FAILURE_COOLDOWN,
             env: TelemetryEnvSource::Process,
-            network_enabled: true,
+            // Disabled in Runner GT via HEARTBEAT_ENABLED; tests can opt in through with_config.
+            network_enabled: HEARTBEAT_ENABLED,
         }
     }
 }

@@ -12,6 +12,7 @@
 | Windows 守护进程管道 | `com.wycstudios.runnerd` | `com.newnoob.runnerd-gt` |
 | Agent skill | `runner` | `runner-gt` |
 | 应用内更新 | 开启 | 关闭（`updater.rs` 的 `UPDATES_ENABLED`） |
+| 匿名安装心跳 | 正式版与 nightly 开启 | 关闭（`protocol/telemetry.rs` 的 `HEARTBEAT_ENABLED`） |
 
 说明：
 
@@ -21,4 +22,5 @@
 - **协议不变。** 配对链接 `runner://pair` 和远程协议与上游一致，官方手机端可以继续连接。
 - **更新引擎保留但不启用。** 它读取上游 release 并信任上游公钥。启用前必须先换成自己的发布地址和签名密钥。
 - **上游发布流程不可用。** `release.yml`、`nightly.yml` 仍按官方文件名收集安装包，并需要上游的签名密钥。为减少合并冲突不做修改，请在 Actions 中停用它们。
+- **遥测代码保留但不启用。** 默认心跳接口指向上游 `https://runnersh.dev/api/heartbeat`。GT 通过 `HEARTBEAT_ENABLED = false` 在编译期关闭默认发送路径与调度器，设置页与首次引导不再显示无效开关。
 - **macOS 未适配。** `script/bundle-mac` 仍使用上游的 bundle ID。

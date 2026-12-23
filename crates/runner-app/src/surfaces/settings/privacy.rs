@@ -5,7 +5,8 @@ use gpui::{
 };
 use runner_app::ui::{Button, ButtonSize, ButtonVariant, PaneHeader, SettingsCard, Toggle};
 use runner_core::protocol::{
-    TelemetryStatus, DEFAULT_HEARTBEAT_ENDPOINT, PRIVACY_GUIDE_URL_EN, PRIVACY_GUIDE_URL_ZH,
+    TelemetryStatus, DEFAULT_HEARTBEAT_ENDPOINT, HEARTBEAT_ENABLED, PRIVACY_GUIDE_URL_EN,
+    PRIVACY_GUIDE_URL_ZH,
 };
 
 use crate::app_store::AppStore;
@@ -21,6 +22,7 @@ pub(crate) fn privacy_guide_url() -> &'static str {
 
 pub(crate) struct PrivacyPane {
     app_store: Entity<AppStore>,
+    pub(crate) heartbeat_enabled: bool,
     busy: bool,
     read_generation: u64,
     mutation_generation: u64,
@@ -32,6 +34,7 @@ impl PrivacyPane {
         let subscriptions = vec![cx.observe(&app_store, |_, _, cx| cx.notify())];
         Self {
             app_store,
+            heartbeat_enabled: HEARTBEAT_ENABLED,
             busy: false,
             read_generation: 0,
             mutation_generation: 0,
@@ -40,6 +43,9 @@ impl PrivacyPane {
     }
 
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.heartbeat_enabled {
+            return;
+        }
         // Defer refresh while a mutation is in flight: the mutation itself returns
         // the authoritative updated TelemetryStatus and owns clearing `busy`.
         if self.busy {
@@ -67,7 +73,7 @@ impl PrivacyPane {
     }
 
     pub(crate) fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.busy {
+        if !self.heartbeat_enabled || self.busy {
             return;
         }
         self.busy = true;
@@ -96,7 +102,7 @@ impl PrivacyPane {
     }
 
     pub(crate) fn reset_id(&mut self, cx: &mut Context<Self>) {
-        if self.busy {
+        if !self.heartbeat_enabled || self.busy {
             return;
         }
         self.busy = true;
@@ -149,7 +155,11 @@ impl PrivacyPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let pane = cx.entity();
-        let env_override = status.env_override.clone();
+        let env_override = if self.heartbeat_enabled {
+            status.env_override.clone()
+        } else {
+            None
+        };
         let toggle_disabled = !loaded || env_override.is_some() || self.busy;
         let guide_url = privacy_guide_url();
         let mut meta_row = div()
@@ -158,8 +168,10 @@ impl PrivacyPane {
             .items_center()
             .gap_x(rems(8. / 16.))
             .gap_y(rems(4. / 16.))
-            .pt(rems(2. / 16.))
-            .child(
+            .pt(rems(2. / 16.));
+
+        if self.heartbeat_enabled {
+            meta_row = meta_row.child(
                 div()
                     .id("privacy-guide-link")
                     .debug_selector(|| "PRIVACY_GUIDE_LINK".into())
@@ -188,26 +200,30 @@ impl PrivacyPane {
                             .text_color(theme::accent()),
                     ),
             );
+        }
 
         if env_override.is_none() {
-            meta_row = meta_row
-                .child(
+            if self.heartbeat_enabled {
+                meta_row = meta_row.child(
                     div()
                         .text_size(theme::text_meta())
                         .text_color(theme::faint())
                         .child("·"),
-                )
-                .child(
-                    div()
-                        .debug_selector(|| "PRIVACY_STATUS_CAPTION".into())
-                        .text_size(theme::text_meta())
-                        .text_color(theme::faint())
-                        .child(if effective_enabled {
-                            crate::i18n::text("privacy.honors_dnt")
-                        } else {
-                            crate::i18n::text("privacy.paused_caption")
-                        }),
                 );
+            }
+            meta_row = meta_row.child(
+                div()
+                    .debug_selector(|| "PRIVACY_STATUS_CAPTION".into())
+                    .text_size(theme::text_meta())
+                    .text_color(theme::faint())
+                    .child(if !self.heartbeat_enabled {
+                        crate::i18n::text("privacy.disabled_in_build_caption")
+                    } else if effective_enabled {
+                        crate::i18n::text("privacy.honors_dnt")
+                    } else {
+                        crate::i18n::text("privacy.paused_caption")
+                    }),
+            );
         }
 
         div()
@@ -238,29 +254,40 @@ impl PrivacyPane {
                             )
                             .child(
                                 div()
+                                    .when(!self.heartbeat_enabled, |el| {
+                                        el.debug_selector(|| {
+                                            "PRIVACY_HEARTBEAT_DISABLED_NOTICE".into()
+                                        })
+                                    })
                                     .whitespace_normal()
                                     .text_size(theme::text_meta())
                                     .line_height(rems(17. / 16.))
                                     .text_color(theme::muted())
-                                    .child(crate::i18n::text("privacy.heartbeat_description")),
+                                    .child(crate::i18n::text(if self.heartbeat_enabled {
+                                        "privacy.heartbeat_description"
+                                    } else {
+                                        "privacy.heartbeat_disabled_in_build"
+                                    })),
                             )
                             .child(meta_row),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .pt(rems(2. / 16.))
-                            .debug_selector(|| "PRIVACY_HEARTBEAT_TOGGLE".into())
-                            .child(
-                                Toggle::new("privacy-heartbeat-toggle", effective_enabled)
-                                    .disabled(toggle_disabled)
-                                    .on_change(move |enabled, _, cx| {
-                                        pane.update(cx, |pane, pane_cx| {
-                                            pane.set_enabled(enabled, pane_cx);
-                                        });
-                                    }),
-                            ),
-                    ),
+                    .when(self.heartbeat_enabled, |row| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .pt(rems(2. / 16.))
+                                .debug_selector(|| "PRIVACY_HEARTBEAT_TOGGLE".into())
+                                .child(
+                                    Toggle::new("privacy-heartbeat-toggle", effective_enabled)
+                                        .disabled(toggle_disabled)
+                                        .on_change(move |enabled, _, cx| {
+                                            pane.update(cx, |pane, pane_cx| {
+                                                pane.set_enabled(enabled, pane_cx);
+                                            });
+                                        }),
+                                ),
+                        )
+                    }),
             )
             .children(env_override.map(|var| {
                 div()
@@ -294,7 +321,7 @@ impl PrivacyPane {
                             )),
                     )
             }))
-            .when(status.dev_build, |row| {
+            .when(self.heartbeat_enabled && status.dev_build, |row| {
                 row.child(
                     div()
                         .debug_selector(|| "PRIVACY_DEV_NOTICE".into())
@@ -526,7 +553,14 @@ impl Render for PrivacyPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let loaded = self.app_store.read(cx).telemetry.is_some();
         let status = self.status(cx);
-        let effective_enabled = status.enabled && status.env_override.is_none();
+        let effective_enabled =
+            self.heartbeat_enabled && status.enabled && status.env_override.is_none();
+        let mut telemetry_rows =
+            vec![self.render_heartbeat_row(&status, loaded, effective_enabled, cx)];
+        if self.heartbeat_enabled {
+            telemetry_rows.push(self.render_payload_row(&status, effective_enabled));
+            telemetry_rows.push(self.render_install_id_row(&status, loaded, effective_enabled, cx));
+        }
 
         div()
             .debug_selector(|| "PRIVACY_PANE".into())
@@ -545,11 +579,7 @@ impl Render for PrivacyPane {
                     .child(settings_section_heading(crate::i18n::text(
                         "privacy.telemetry_section",
                     )))
-                    .child(SettingsCard::new([
-                        self.render_heartbeat_row(&status, loaded, effective_enabled, cx),
-                        self.render_payload_row(&status, effective_enabled),
-                        self.render_install_id_row(&status, loaded, effective_enabled, cx),
-                    ])),
+                    .child(SettingsCard::new(telemetry_rows)),
             )
             .child(
                 div()
@@ -568,7 +598,11 @@ impl Render for PrivacyPane {
                         stays_local_row(
                             "shield-check.svg",
                             "privacy.no_tracking_title",
-                            "privacy.no_tracking_body",
+                            if self.heartbeat_enabled {
+                                "privacy.no_tracking_body"
+                            } else {
+                                "privacy.no_tracking_body_disabled"
+                            },
                         ),
                     ])),
             )
@@ -654,6 +688,61 @@ mod tests {
         ))
     }
 
+    fn enable_heartbeat_for_test(root: &mut NativeRoot, cx: &mut Context<NativeRoot>) {
+        root.settings_page
+            .privacy
+            .as_ref()
+            .unwrap()
+            .update(cx, |pane, pane_cx| {
+                pane.heartbeat_enabled = true;
+                pane.refresh(pane_cx);
+            });
+    }
+
+    #[gpui::test]
+    fn privacy_pane_heartbeat_disabled_in_build_hides_controls(cx: &mut TestAppContext) {
+        let _theme_guard = crate::theme_snapshot::ThemeGuard::new();
+        let temp = tempfile::tempdir().unwrap();
+        let store = crate::app_store::test_lifecycle_store(cx, temp.path());
+        let handle = cx.add_window(|window, cx| {
+            window.resize(size(px(1200.), px(960.)));
+            let mut root = NativeRoot::new(
+                "main".into(),
+                temp.path().join("logs"),
+                None,
+                None,
+                store.clone(),
+                window,
+                cx,
+            );
+            root.enter_settings_pane(SettingsPane::Privacy, window, cx);
+            root
+        });
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        visual.simulate_resize(size(px(1200.), px(960.)));
+        let _ = handle.update(&mut visual, |_, window, _| window.refresh());
+        visual.run_until_parked();
+
+        assert!(visual.debug_bounds("PRIVACY_PANE").is_some());
+        assert!(visual
+            .debug_bounds("PRIVACY_HEARTBEAT_DISABLED_NOTICE")
+            .is_some());
+        assert!(visual.debug_bounds("PRIVACY_GUIDE_LINK").is_none());
+        assert!(visual.debug_bounds("PRIVACY_HEARTBEAT_TOGGLE").is_none());
+        assert!(visual.debug_bounds("PRIVACY_PAYLOAD_PREVIEW").is_none());
+        assert!(visual.debug_bounds("PRIVACY_INSTALL_ID").is_none());
+        assert!(visual.debug_bounds("PRIVACY_RESET_ID").is_none());
+        assert!(visual.debug_bounds("PRIVACY_DEV_NOTICE").is_none());
+        assert!(store.read_with(&visual, |store, _| store.telemetry.is_none()));
+        runner_app::i18n::testing::with_locale(runner_app::i18n::Locale::English, || {
+            assert!(crate::i18n::text("privacy.heartbeat_disabled_in_build").contains("Runner GT"));
+        });
+        runner_app::i18n::testing::with_locale(runner_app::i18n::Locale::SimplifiedChinese, || {
+            assert!(crate::i18n::text("privacy.heartbeat_disabled_in_build").contains("Runner GT"));
+        });
+    }
+
     #[gpui::test]
     fn privacy_pane_toggle_reset_id_and_light_theme(cx: &mut TestAppContext) {
         let _theme_guard = crate::theme_snapshot::ThemeGuard::new();
@@ -673,6 +762,7 @@ mod tests {
                 cx,
             );
             root.enter_settings_pane(SettingsPane::Privacy, window, cx);
+            enable_heartbeat_for_test(&mut root, cx);
             root
         });
         cx.run_until_parked();
@@ -793,6 +883,7 @@ mod tests {
                 cx,
             );
             root.enter_settings_pane(SettingsPane::Privacy, window, cx);
+            enable_heartbeat_for_test(&mut root, cx);
             root
         });
         cx.run_until_parked();
@@ -834,6 +925,7 @@ mod tests {
                 cx,
             );
             root.enter_settings_pane(SettingsPane::Privacy, window, cx);
+            enable_heartbeat_for_test(&mut root, cx);
             root
         });
         cx.run_until_parked();
